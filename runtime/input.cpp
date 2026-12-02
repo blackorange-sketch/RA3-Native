@@ -418,6 +418,16 @@ bool tpDown = false, tpMoved = false, tpDrag = false, tpTwoMoved = false, tpPan 
 int tpMax = 0;
 int64_t tpDownAt = 0, tpTapAt = -100000, tpTwoAt = 0;
 float tpX = 0, tpY = 0, tpCX = 0, tpCY = 0, tpDist = 0, tpWheel = 0;
+bool tpZoomed = false;   // this two-finger touch zooms (it then does not scroll as well)
+// the fingers left: with DRAG THE MAP the camera finishes its move (dragTick releases the button), else the button goes up
+void tpEndPan(int64_t now)
+{
+	tpPan = false;
+	if (!rDown) { dragMode = 0; return; }
+	if (dragActive) { finishing = true; finishUntil = now + 600; return; }
+	rDown = false; dragMode = 0; push(WM_RBUTTONUP, mouseFlags(), xy(), 40);
+	toCursor();   // the game's cursor back under the drawn one
+}
 void touchpadHold(int64_t now)
 {
 	// a finger held still: the left button goes down (a drag then draws the selection box)
@@ -442,7 +452,7 @@ void touchpad(int action, int count, const float* xs, const float* ys, int64_t n
 		if (tpDrag) { tpDrag = false; mouseButton(0, false); }
 		tpTwoAt = now; tpTwoMoved = false;
 		tpCX = 0; tpCY = 0; for (int i = 0; i < count; i++) { tpCX += xs[i] / count; tpCY += ys[i] / count; }
-		tpDist = count >= 2 ? hypotf(xs[1] - xs[0], ys[1] - ys[0]) : 0; tpWheel = 0;
+		tpDist = count >= 2 ? hypotf(xs[1] - xs[0], ys[1] - ys[0]) : 0; tpWheel = 0; tpZoomed = false;
 	}
 	else if (action == MOVE)
 	{
@@ -462,16 +472,24 @@ void touchpad(int action, int count, const float* xs, const float* ys, int64_t n
 			float d = hypotf(xs[1] - xs[0], ys[1] - ys[0]);
 			if (count == 2)
 			{
-				// pinch zooms, both fingers moving together scroll the map (the right button held, like the mouse)
-				tpWheel += d - tpDist; tpDist = d;
-				if (fabsf(tpWheel) > 50) { tpTwoMoved = true; int n = (int)(tpWheel / 50); tpWheel -= n * 50.f; wheel(n); }
-				if (!tpPan && !tpRot && fabsf(cx - tpCX) + fabsf(cy - tpCY) > std::max(40, scrH / 30))
+				// pinch zooms; both fingers moving together scroll the map exactly like a one-finger swipe in the gesture mode
+				// (the right button held; with DRAG THE MAP the map follows the fingers)
+				if (!tpPan)
+				{
+					tpWheel += d - tpDist; tpDist = d;
+					if (fabsf(tpWheel) > 50) { tpTwoMoved = true; tpZoomed = true; int n = (int)(tpWheel / 50); tpWheel -= n * 50.f; wheel(n); }
+				}
+				if (!tpPan && !tpRot && !tpZoomed && fabsf(cx - tpCX) + fabsf(cy - tpCY) > std::max(40, scrH / 30))
 				{
 					tpTwoMoved = true; tpPan = true;
-					curX = panVX = bw / 2; curY = panVY = bh / 2; push(WM_MOUSEMOVE, mouseFlags(), xy(), 0);
-					mouseButton(1, true);
-					tpCX = cx; tpCY = cy;
+					finishing = false;
+					if (rt::config.panInvert && vpValid && now - vpAt < 500) { curX = bw / 2; curY = bh / 2; } else mapTo(tpCX, tpCY);
+					push(WM_MOUSEMOVE, mouseFlags(), xy(), 0);
+					rDown = true; push(WM_RBUTTONDOWN, mouseFlags(), xy(), 0);
+					dragMode = 2;   // (dragTick: the swipe of the gesture mode)
+					panBegin(tpCX, tpCY);
 				}
+				if (tpPan) panMove(cx, cy);
 			}
 			else if (!tpPan && !tpRot && fabsf(cx - tpCX) > std::max(40, scrH / 30))
 			{
@@ -481,10 +499,9 @@ void touchpad(int action, int count, const float* xs, const float* ys, int64_t n
 				mouseButton(2, true);
 				tpCX = cx; tpCY = cy;
 			}
-			if (tpPan || tpRot)
+			if (tpRot)
 			{
-				float g = kPanGain * (tpRot ? rt::config.rotateSpeed / 100.f : 1.f), dir = (tpPan && rt::config.panInvert) ? -1.f : 1.f;
-				panRelative(dir * (cx - tpCX) * bw / std::max(1, vw) * g, tpRot ? 0.f : dir * (cy - tpCY) * bh / std::max(1, vh) * g, tpRot);
+				panRelative((cx - tpCX) * bw / std::max(1, vw) * kPanGain * rt::config.rotateSpeed / 100.f, 0.f, true);
 				tpCX = cx; tpCY = cy;
 			}
 		}
@@ -492,12 +509,12 @@ void touchpad(int action, int count, const float* xs, const float* ys, int64_t n
 	else if (action == PUP)
 	{
 		if (count == 2 && !tpTwoMoved && tpMax == 2 && now - tpTwoAt < 350) { toCursor(); clickWithMods(true); }   // two-finger tap: right click
-		if (tpPan) { tpPan = false; mouseButton(1, false); toCursor(); }
+		if (tpPan) tpEndPan(now);
 		if (tpRot) { tpRot = false; mouseButton(2, false); toCursor(); }
 	}
 	else if (action == UP || action == CANCEL)
 	{
-		if (tpPan) { tpPan = false; mouseButton(1, false); toCursor(); }
+		if (tpPan) tpEndPan(now);
 		if (tpRot) { tpRot = false; mouseButton(2, false); toCursor(); }
 		if (tpDrag) { tpDrag = false; mapTo(cSX, cSY); mouseButton(0, false); }
 		else if (action == UP && tpMax == 1 && !tpMoved && now - tpDownAt < 300) { toCursor(); clickWithMods(hud::mouseMode(1)); tpTapAt = now; }

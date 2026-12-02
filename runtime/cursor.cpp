@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <strings.h>
 #include <fcntl.h>
 #include <map>
 #include <mutex>
@@ -102,15 +103,18 @@ bool readHost(const std::string& hp, std::vector<uint8_t>& out)
 	return ok;
 }
 
-// an entry of the game's .big archives (the newest archive first)
-bool readBig(const std::string& entry, std::vector<uint8_t>& out, std::string& from)
+// entries of the game's .big archives: one pass over their tables when the first cursor is looked up (later archives override
+// earlier ones); rebuilt when more archives were opened since
+struct BigEntry { int file; uint32_t off, size; };
+std::map<std::string, BigEntry> bigIndex;
+size_t bigIndexed = 0;
+void indexBigs()
 {
-	for (auto it = bigs.rbegin(); it != bigs.rend(); ++it)
+	for (; bigIndexed < bigs.size(); bigIndexed++)
 	{
-		int fd = open(it->c_str(), O_RDONLY);
+		int fd = open(bigs[bigIndexed].c_str(), O_RDONLY);
 		if (fd < 0) continue;
 		uint8_t h[16];
-		bool found = false;
 		if (pread(fd, h, 16, 0) == 16 && memcmp(h, "BIG", 3) == 0)
 		{
 			uint32_t count = be32(h + 8), first = be32(h + 12);
@@ -124,21 +128,30 @@ bool readBig(const std::string& entry, std::vector<uint8_t>& out, std::string& f
 					const char* n = (const char*)&toc[pos + 8];
 					size_t len = strnlen(n, toc.size() - pos - 8);
 					pos += 8 + len + 1;
-					if (sz == 0 || sz > (8u << 20) || lower(std::string(n, len)) != entry) continue;
-					std::vector<uint8_t> raw(sz);
-					if (pread(fd, raw.data(), sz, off) != (ssize_t)sz) break;
-					if (sz > 5 && raw[1] == 0xfb && (raw[0] & 0x3e) == 0x10) { if (!refpack(raw, out)) break; }
-					else out.swap(raw);
-					found = true;
-					from = it->substr(it->rfind('/') + 1);
-					break;
+					if (len > 4 && (strncasecmp(n + len - 4, ".ani", 4) == 0 || strncasecmp(n + len - 4, ".cur", 4) == 0))
+						bigIndex[lower(std::string(n, len))] = BigEntry{(int)bigIndexed, off, sz};
 				}
 			}
 		}
 		close(fd);
-		if (found) return true;
 	}
-	return false;
+}
+bool readBig(const std::string& entry, std::vector<uint8_t>& out, std::string& from)
+{
+	indexBigs();
+	auto it = bigIndex.find(entry);
+	if (it == bigIndex.end() || it->second.size == 0 || it->second.size > (8u << 20)) return false;
+	const std::string& path = bigs[it->second.file];
+	int fd = open(path.c_str(), O_RDONLY);
+	if (fd < 0) return false;
+	std::vector<uint8_t> raw(it->second.size);
+	bool ok = pread(fd, raw.data(), raw.size(), it->second.off) == (ssize_t)raw.size();
+	close(fd);
+	if (!ok) return false;
+	if (raw.size() > 5 && raw[1] == 0xfb && (raw[0] & 0x3e) == 0x10) { if (!refpack(raw, out)) return false; }
+	else out.swap(raw);
+	from = path.substr(path.rfind('/') + 1);
+	return true;
 }
 
 // equal-colour rectangles: runs along each row, then runs that repeat on the next row grow downwards
@@ -274,7 +287,10 @@ uint32_t load(const std::string& winPath)
 	std::vector<uint8_t> data;
 	std::string from;
 	std::string hp = rt::hostPath(winPath);
+	bool relative = !(winPath.size() > 1 && winPath[1] == ':') && !(winPath.size() && (winPath[0] == '\\' || winPath[0] == '/'));
 	if (readHost(hp, data)) from = "file";
+	// the PC game runs from its Data folder, so data\cursors\... is Data\Data\Cursors\... of the game folder
+	else if (relative && readHost(rt::hostPath("Data\\" + winPath), data)) from = "Data\\" + winPath.substr(0, winPath.find_last_of("\\/") + 1);
 	else
 	{
 		// relative to the game folder, as the archives name their entries
