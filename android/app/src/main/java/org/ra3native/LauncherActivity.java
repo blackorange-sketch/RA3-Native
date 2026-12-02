@@ -241,7 +241,7 @@ public class LauncherActivity extends Activity {
 
         // GRAPHICS
         pg = tabPages[2]; curReset = resetters.get(2);
-        listRow(pg, "RENDER RESOLUTION", "The game renders at this share of the screen height, the upscaler enlarges it (lower: faster and cooler; GAME SETTING: the resolution in the game's options)",
+        listRow(pg, "RENDER RESOLUTION", "The game renders at this share of the screen height, the upscaler enlarges it (lower: faster and cooler). With the Vulkan renderer only the 3D is scaled: menus and the sidebar stay sharp. GAME SETTING: the resolution in the game's options",
                 "render_scale", new String[]{"GAME SETTING", "100%", "85%", "75%", "67%", "50%"}, new int[]{0, 100, 85, 75, 67, 50}, 0);
         listRow(pg, "UPSCALER", "How the picture is enlarged to the screen: SGSR (made for Snapdragon, sharp, cheap), FSR 1 (AMD, two passes), BILINEAR (soft)",
                 "upscaler", new String[]{"BILINEAR", "SGSR", "FSR 1"}, new int[]{0, 1, 2}, 1);

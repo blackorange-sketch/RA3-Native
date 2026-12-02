@@ -102,3 +102,17 @@ stays at its 30 fps; the gain is heat, battery and headroom for weaker phones.
     being read are not written back; depth images cleared at the start of every frame not stored at its end).
   - Performance overlay (launcher PERFORMANCE OVERLAY or /sdcard/ra3_overlay): frame time average / worst, GPU
     time per frame, renderer CPU (Vulkan) under the FPS counter. Works with OpenGL too (timer queries).
+
+## The 3D scaled, the interface sharp (render resolution with Vulkan)
+
+With RENDER RESOLUTION below 100% and the Vulkan renderer the game keeps the screen's resolution (Options.ini gets the
+native size) and only the renderer scales: every render target of the screen's size is created at the chosen share
+(VTex::ss), viewports, scissors, clear rectangles and StretchRect rectangles follow, and pixel shaders that read their
+position (vPos) get it in the game's pixels. The back buffer has a scaled twin: the frame's first interface draw (Apt or
+video vertex shader) upscales it into the full-size back buffer with the launcher's upscaler, and the interface draws at
+full size. Draws after that which test depth use the scaled depth resized to full size (upDepth, a depth-writing blit).
+The OpenGL renderer keeps the old way (the whole game at the lower resolution).
+
+Also: a full-screen effect that redraws its whole target from the copy of that target skips the copy back (1.2 ms at
+2690x1260, /sdcard/ra3_noskipback), and the bloom bright-pass reads a quarter-size copy when its target is small enough
+(/sdcard/ra3_noquarter).

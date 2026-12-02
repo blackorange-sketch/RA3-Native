@@ -2,6 +2,7 @@
 #include <chrono>
 // Android shell: NativeActivity glue, storage permission, game discovery, on-screen log console.
 #include "input.h"
+#include "vkb.h"
 #include <android/log.h>
 #include <android/native_activity.h>
 #include <android/native_window.h>
@@ -518,11 +519,19 @@ static void patchProfileResolutions()
 	double wide = (double)(sw - rl - rr) / sh;
 	// render resolution (launcher): that share of the screen height, the screen's aspect (wide screen) or 16:9
 	uint32_t tw = 0, th = 0;
-	if (rt::config.renderScale > 0)
+	// with Vulkan the game keeps the screen's resolution (its interface sharp) and the renderer draws only the 3D scaled
+	int scale = rt::config.renderScale;
+	if (scale > 0 && scale < 100 && vkb::wanted())
 	{
-		th = ((uint32_t)((int64_t)sh * rt::config.renderScale / 100)) & ~1u;
+		rt::config.sceneScale = scale / 100.f;
+		rt::log("render resolution: the 3D at %d%%, the interface at the screen's resolution", scale);
+		scale = 100;
+	}
+	if (scale > 0)
+	{
+		th = ((uint32_t)((int64_t)sh * scale / 100)) & ~1u;
 		tw = ((uint32_t)(th * (rt::config.wideScreen ? wide : 16.0 / 9.0) + 0.5)) & ~1u;
-		if (th >= 360 && tw >= 640) { rt::config.renderW = tw; rt::config.renderH = th; rt::log("render resolution: %u%% of the screen height: %ux%u", rt::config.renderScale, tw, th); }
+		if (th >= 360 && tw >= 640) { rt::config.renderW = tw; rt::config.renderH = th; rt::log("render resolution: %d%% of the screen height: %ux%u", scale, tw, th); }
 		else tw = th = 0;
 	}
 	std::string root = rt::config.dataRoot + "/users/player/documents/red alert 3/profiles";

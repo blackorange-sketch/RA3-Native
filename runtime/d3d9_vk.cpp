@@ -79,7 +79,7 @@ uint32_t gDraws = 0, gDrawsTotal = 0;
 struct Stats
 {
 	uint64_t recNs = 0, gpuNs = 0, cpuNs = 0, presentNs = 0, phaseNs[8] = {}, renameBytes = 0, copyBytes = 0, ringBytes = 0, convVerts = 0, uploadBytes = 0;
-	uint32_t storesDropped = 0, storesPredicted = 0, storeMisses = 0, batched = 0, batches = 0, swaps = 0, swapResolves = 0, swapFree = 0, gpuFrames = 0, frames = 0, draws = 0, passes = 0, clearPasses = 0, barriers = 0, uploads = 0, renames = 0, descSets = 0, texUploads = 0, newPipes = 0, convRebuilds = 0;
+	uint32_t storesDropped = 0, storesPredicted = 0, storeMisses = 0, batched = 0, batches = 0, swaps = 0, swapResolves = 0, swapFree = 0, backSkips = 0, gpuFrames = 0, frames = 0, draws = 0, passes = 0, clearPasses = 0, barriers = 0, uploads = 0, renames = 0, descSets = 0, texUploads = 0, newPipes = 0, convRebuilds = 0;
 } gSt;
 uint64_t nowNs() { return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 struct CpuTimer { uint64_t t0 = nowNs(); ~CpuTimer() { gSt.cpuNs += nowNs() - t0; } };
@@ -107,6 +107,9 @@ struct VTex
 	std::unordered_map<uint32_t, VkImageView> att;   // attachment views: level | layer << 8
 	VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
 	uint64_t useSerial = 0;     // last frame whose commands use it
+	float ss = 1.f;             // its size / the size the game gave it (a target of the screen's size with the 3D drawn scaled)
+	VTex* up = nullptr;         // a scaled depth buffer at full size (drawing over the interface), made from contents upContent
+	uint32_t upContent = ~0u;
 	uint32_t ver = 0;           // uploaded content version
 	bool rt = false, depth = false, stencil = false, noFilter = false;
 	VkComponentMapping swz{};
@@ -552,6 +555,7 @@ void destroyTex(VTex* t)
 	if (t->pendSrc) { t->pendSrc->pendDst = nullptr; t->pendSrc = nullptr; }
 	if (t->inLw) { gLwList.erase(std::remove(gLwList.begin(), gLwList.end(), t), gLwList.end()); t->inLw = false; t->lw = nullptr; }
 	if (t->fb) { destroyTex(t->fb); t->fb = nullptr; }
+	if (t->up) { destroyTex(t->up); t->up = nullptr; }
 	VkImageView s = t->sampled; auto att = t->att; VkImage img = t->img; VmaAllocation m = t->mem;
 	later([s, att, img, m] {
 		if (s) vkDestroyImageView(D, s, nullptr);
@@ -637,7 +641,9 @@ void barrier(VkCommandBuffer cb, VkImage img, VkImageAspectFlags aspect, VkImage
 }
 
 // ---- render pass state
-struct Target { VTex* color = nullptr; uint32_t cLevel = 0, cLayer = 0; VTex* depth = nullptr; uint32_t w = 0, h = 0; };
+// s: pixels of the images per pixel the game means (the 3D drawn scaled); depthUp: a full-size colour target with a
+// scaled depth buffer (the interface's phase of the frame): the depth used at full size (upDepth) when a draw needs it
+struct Target { VTex* color = nullptr; uint32_t cLevel = 0, cLayer = 0; VTex* depth = nullptr; uint32_t w = 0, h = 0; float s = 1.f; bool depthUp = false; };
 bool gInPass = false;
 Target gPass;
 uint32_t gPassDraws = 0, gPasses = 0, gPassClears = 0;   // draws since the pass began; passes / passes opened by a clear this frame
@@ -917,16 +923,37 @@ void flushClear(VTex* t)
 // ---- back buffer
 VTex* gBack = nullptr;
 VTex* gBackDepth = nullptr;
+// The 3D drawn at a share of the screen's resolution, the interface at full resolution (launcher: render resolution with
+// the Vulkan renderer): targets of the screen's size are made scaled (the back buffer has a scaled twin, gBackLow); the
+// first interface draw of a frame (or its end) upscales the back buffer's picture into the full-size one, and the rest of
+// the frame draws there (gUiSerial: the frame in that phase)
+float gSS = 1.f;
+VTex* gBackLow = nullptr;
+uint64_t gUiSerial = 0;
+uint32_t scaledLen(uint32_t v) { return std::max(2u, (uint32_t)lroundf(v * gSS) & ~1u); }
+bool uiPhase() { return gSS >= 1.f || gUiSerial == gSerial; }
+float gSS_() { return gSS; }
 void ensureBack()
 {
 	if (gBack && gBack->w == backW && gBack->h == backH) return;
 	endPass();
-	destroyTex(gBack); destroyTex(gBackDepth);
+	destroyTex(gBack); destroyTex(gBackDepth); destroyTex(gBackLow); gBackLow = nullptr;
+	float sc = rt::config.sceneScale;
+	gSS = sc >= 0.25f && sc < 0.999f ? sc : 1.f;
 	Fmt c; c.vk = VK_FORMAT_B8G8R8A8_UNORM;
 	Fmt d; d.vk = gDepthFmt; d.depth = true; d.stencil = true;
 	gBack = createTex(backW, backH, 1, 1, 1, false, false, c, true, VkComponentMapping{});
-	gBackDepth = createTex(backW, backH, 1, 1, 1, false, false, d, true, VkComponentMapping{});
-	log("vulkan: back buffer %ux%u", backW, backH);
+	if (gSS < 1.f)
+	{
+		gBackLow = createTex(scaledLen(backW), scaledLen(backH), 1, 1, 1, false, false, c, true, VkComponentMapping{});
+		gBackDepth = createTex(scaledLen(backW), scaledLen(backH), 1, 1, 1, false, false, d, true, VkComponentMapping{});
+		if (gBackLow) gBackLow->ss = gSS;
+		if (gBackDepth) gBackDepth->ss = gSS;
+		if (!gBackLow || !gBackDepth) { destroyTex(gBackLow); destroyTex(gBackDepth); gBackLow = nullptr; gSS = 1.f; gBackDepth = createTex(backW, backH, 1, 1, 1, false, false, d, true, VkComponentMapping{}); }
+	}
+	else gBackDepth = createTex(backW, backH, 1, 1, 1, false, false, d, true, VkComponentMapping{});
+	if (gSS < 1.f) log("vulkan: back buffer %ux%u, the 3D drawn at %ux%u (%.0f%%), the interface at full size", backW, backH, gBackLow->w, gBackLow->h, gSS * 100.f);
+	else log("vulkan: back buffer %ux%u", backW, backH);
 }
 
 // ---- textures of the game
@@ -1015,8 +1042,11 @@ VTex* ensureTex(Obj* o0)
 		bool cube = o->iface == ICube, vol = o->iface == IVolume;
 		Fmt cf = f;
 		if (o->rtTex && !f.depth && (f.convert || f.bc)) { cf.vk = VK_FORMAT_B8G8R8A8_UNORM; cf.convert = cf.bc = false; }
-		t = createTex(o->w, o->h, o->d, o->levels, cube ? 6 : 1, cube, vol, cf, o->rtTex, f.swz);
+		if (backW) ensureBack();
+		bool scaled = gSS < 1.f && o->rtTex && !cube && !vol && o->levels == 1 && o->w == backW && o->h == backH;   // the 3D's targets
+		t = createTex(scaled ? scaledLen(o->w) : o->w, scaled ? scaledLen(o->h) : o->h, o->d, o->levels, cube ? 6 : 1, cube, vol, cf, o->rtTex, f.swz);
 		if (!t) return nullptr;
+		if (scaled) t->ss = gSS;
 		o->vk = t;
 		if (o->rtTex) t->ver = o->ver;
 	}
@@ -1201,26 +1231,39 @@ int worldRegOf(ShaderObj* vs)
 	return vs->info.worldReg;
 }
 bool gScaled = false;   // the GPU reads USCALED/SSCALED vertex formats
-struct PairKey { ShaderObj* ps; ShaderObj* vs; bool precise; bool operator==(const PairKey& o) const { return ps == o.ps && vs == o.vs && precise == o.precise; } };
-struct PairHash { size_t operator()(const PairKey& k) const { return std::hash<void*>()(k.ps) * 31 ^ std::hash<void*>()(k.vs) ^ k.precise; } };
+struct PairKey { ShaderObj* ps; ShaderObj* vs; int flags; bool operator==(const PairKey& o) const { return ps == o.ps && vs == o.vs && flags == o.flags; } };
+struct PairHash { size_t operator()(const PairKey& k) const { return std::hash<void*>()(k.ps) * 31 ^ std::hash<void*>()(k.vs) ^ (size_t)k.flags; } };
 std::unordered_map<PairKey, VkShaderModule, PairHash> gPsPair;
-VkShaderModule psModuleSlow(ShaderObj* ps, ShaderObj* vs, bool precise);
-VkShaderModule psModule(ShaderObj* ps, ShaderObj* vs, bool precise)
+float gSS_();
+VkShaderModule psModuleSlow(ShaderObj* ps, ShaderObj* vs, bool precise, bool fcScaled);
+// fcScaled: drawn into a scaled target: the pixel position (vPos) given in the game's pixels
+VkShaderModule psModule(ShaderObj* ps, ShaderObj* vs, bool precise, bool fcScaled = false)
 {
-	auto it = gPsPair.find({ps, vs, precise});
+	int fl = (precise ? 1 : 0) | (fcScaled ? 2 : 0);
+	auto it = gPsPair.find({ps, vs, fl});
 	if (it != gPsPair.end()) return it->second;
-	VkShaderModule m = psModuleSlow(ps, vs, precise);
-	gPsPair[{ps, vs, precise}] = m;
+	VkShaderModule m = psModuleSlow(ps, vs, precise, fcScaled);
+	gPsPair[{ps, vs, fl}] = m;
 	return m;
 }
-VkShaderModule psModuleSlow(ShaderObj* ps, ShaderObj* vs, bool precise)
+VkShaderModule psModuleSlow(ShaderObj* ps, ShaderObj* vs, bool precise, bool fcScaled)
 {
 	uint64_t k = ps->hash * 31 + 2;
 	for (auto& n : vs->info.outputs) k = fnv(n.data(), n.size(), k);
 	if (precise) k ^= 0x5bd1e9955bd1e995ull;
+	if (fcScaled) k ^= 0x2545f4914f6cdd1dull + (uint64_t)lroundf(gSS_() * 1000.f);
 	auto it = gModules.find(k);
 	if (it != gModules.end()) return it->second;
-	return module(shdr::composeVk(ps->info, &vs->info.outputs, precise), false, k);
+	std::string src = shdr::composeVk(ps->info, &vs->info.outputs, precise);
+	if (fcScaled)
+	{
+		const std::string from = "vec4 vPos = vec4(gl_FragCoord.xy, 0.0, 0.0);";
+		size_t at = src.find(from);
+		char to[96];
+		snprintf(to, sizeof to, "vec4 vPos = vec4(gl_FragCoord.xy * %.6f, 0.0, 0.0);", 1.0 / gSS_());
+		if (at != std::string::npos) src.replace(at, from.size(), to);
+	}
+	return module(src, false, k);
 }
 
 VkFormat attrFormat(uint8_t type)
@@ -1532,7 +1575,7 @@ void invalidateCmdState() { S.pipe = VK_NULL_HANDLE; S.valid = false; S.constSet
 // kind: 0 a plain copy, 1 SGSR, 2 FSR EASU, 3 FSR RCAS (upscale.h: their size info in l.zw)
 VkPipeline blitPipeline(VkFormat fmt, int kind = 0)
 {
-	auto it = gBlitPipes.find((int)fmt * 4 + kind);
+	auto it = gBlitPipes.find((int)fmt * 8 + kind);
 	if (it != gBlitPipes.end()) return it->second;
 	if (!gBlitLayout)
 	{
@@ -1558,7 +1601,9 @@ VkPipeline blitPipeline(VkFormat fmt, int kind = 0)
 	const char* fs = "#version 450\nlayout(push_constant) uniform P { vec4 r; vec4 l; };\nlayout(set = 0, binding = 0) uniform sampler2D s;\n"
 		"layout(location = 0) in vec2 uv;\nlayout(location = 0) out vec4 o;\nvoid main() { o = textureLod(s, uv, l.x); }\n";
 	std::string upFs;
-	if (kind) upFs = up::vkFs(kind == 1 ? up::sgsrBody() : kind == 2 ? up::easuBody() : up::rcasBody());
+	if (kind == 4) upFs = "#version 450\nlayout(push_constant) uniform P { vec4 r; vec4 l; };\nlayout(set = 0, binding = 0) uniform sampler2D s;\n"
+		"layout(location = 0) in vec2 uv;\nvoid main() { gl_FragDepth = textureLod(s, uv, 0.0).r; }\n";   // kind 4: a depth buffer resized
+	else if (kind) upFs = up::vkFs(kind == 1 ? up::sgsrBody() : kind == 2 ? up::easuBody() : up::rcasBody());
 	VkShaderModule v = module(vs, true, 0x626c697476ull), f = kind ? module(upFs, false, 0x7570736300ull + kind) : module(fs, false, 0x626c697466ull);
 	VkPipeline p = VK_NULL_HANDLE;
 	if (v && f)
@@ -1578,18 +1623,22 @@ VkPipeline blitPipeline(VkFormat fmt, int kind = 0)
 		VkPipelineColorBlendAttachmentState ba{};
 		ba.colorWriteMask = 15;
 		VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-		cb.attachmentCount = 1; cb.pAttachments = &ba;
+		cb.attachmentCount = kind == 4 ? 0 : 1; cb.pAttachments = &ba;
+		VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+		ds.depthTestEnable = ds.depthWriteEnable = kind == 4; ds.depthCompareOp = VK_COMPARE_OP_ALWAYS;
 		const VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
 		VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
 		dy.dynamicStateCount = 2; dy.pDynamicStates = dyn;
 		VkPipelineRenderingCreateInfo ri{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-		ri.colorAttachmentCount = 1; ri.pColorAttachmentFormats = &fmt;
+		if (kind == 4) { ri.depthAttachmentFormat = fmt; ri.stencilAttachmentFormat = fmt; }
+		else { ri.colorAttachmentCount = 1; ri.pColorAttachmentFormats = &fmt; }
 		VkGraphicsPipelineCreateInfo pi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
 		pi.pNext = &ri; pi.stageCount = 2; pi.pStages = st; pi.pVertexInputState = &vi; pi.pInputAssemblyState = &ia; pi.pViewportState = &vp;
+		pi.pDepthStencilState = &ds;
 		pi.pRasterizationState = &rs; pi.pMultisampleState = &ms; pi.pColorBlendState = &cb; pi.pDynamicState = &dy; pi.layout = gBlitLayout;
 		vkOk(vkCreateGraphicsPipelines(D, gPipeCache, 1, &pi, nullptr, &p), "blit pipeline");
 	}
-	gBlitPipes[(int)fmt * 4 + kind] = p;
+	gBlitPipes[(int)fmt * 8 + kind] = p;
 	return p;
 }
 // inside an open pass whose colour format is dstFmt: `uv` (u0, v0, u1, v1, normalised) of src drawn into the viewport
@@ -1704,6 +1753,86 @@ bool blitTo(VTex* src, uint32_t sLevel, const int32_t* sr, VTex* dst, uint32_t d
 	return ok;
 }
 
+// A scaled depth buffer at full size (a draw over the interface tests against the 3D's depth): resized by a draw that
+// writes the depth (the stencil starts cleared); made again only when the scaled one changed
+VTex* upDepth(VTex* lo, uint32_t w, uint32_t h)
+{
+	if (!lo) return nullptr;
+	if (lo->up && (lo->up->w != w || lo->up->h != h)) { destroyTex(lo->up); lo->up = nullptr; }
+	if (!lo->up)
+	{
+		Fmt f; f.vk = lo->fmt; f.depth = true; f.stencil = lo->stencil;
+		lo->up = createTex(w, h, 1, 1, 1, false, false, f, true, VkComponentMapping{});
+		if (!lo->up) return nullptr;
+		lo->upContent = ~0u;
+		log("vulkan: the 3D's depth buffer used at full size %ux%u (drawing over the interface)", w, h);
+	}
+	VTex* u = lo->up;
+	if (lo->upContent == lo->content) return u;
+	endPass();
+	if (lo->pendClr) flushClear(lo);
+	VkPipeline p = blitPipeline(lo->fmt, 4);
+	VkDescriptorSet set = p ? allocTexSet() : VK_NULL_HANDLE;
+	if (!set) return u;
+	toLayout(lo, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+	toLayout(u, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+	VkRenderingAttachmentInfo da{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO}, sa{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+	da.imageView = attView(u, 0, 0); da.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+	da.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+	sa = da; sa.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; sa.clearValue.depthStencil = {1.f, 0};
+	VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+	ri.renderArea = {{0, 0}, {w, h}}; ri.layerCount = 1; ri.pDepthAttachment = &da;
+	ri.pStencilAttachment = &sa;   // (the depth formats here all have stencil)
+	pBeginRendering(C, &ri);
+	VkDescriptorImageInfo ii{gBlitSamp[0], lo->sampled, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+	VkWriteDescriptorSet wr{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+	wr.dstSet = set; wr.dstBinding = 0; wr.descriptorCount = 1; wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; wr.pImageInfo = &ii;
+	vkUpdateDescriptorSets(D, 1, &wr, 0, nullptr);
+	vkCmdBindPipeline(C, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
+	vkCmdBindDescriptorSets(C, VK_PIPELINE_BIND_POINT_GRAPHICS, gBlitLayout, 0, 1, &set, 0, nullptr);
+	float pc[8] = {0.f, 0.f, 1.f, 1.f, 0.f, 0.f, 0.f, 0.f};
+	vkCmdPushConstants(C, gBlitLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, pc);
+	VkViewport vp{0.f, 0.f, (float)w, (float)h, 0.f, 1.f};
+	VkRect2D sc{{0, 0}, {w, h}};
+	vkCmdSetViewport(C, 0, 1, &vp);
+	vkCmdSetScissor(C, 0, 1, &sc);
+	vkCmdDraw(C, 3, 1, 0, 0);
+	pEndRendering(C);
+	invalidateCmdState();
+	lo->useSerial = u->useSerial = gSerial;
+	lo->upContent = lo->content;
+	u->content++;
+	return u;
+}
+
+// The frame's interface begins (or the frame ends without one): the 3D picture upscaled into the full-size back buffer
+// (the launcher's upscaler: SGSR, FSR's EASU + RCAS, or bilinear); the rest of the frame draws at full size
+void enterUiPhase()
+{
+	if (uiPhase() || !gBackLow || !gBack) return;
+	gUiSerial = gSerial;
+	endPass();
+	if (gBackLow->pendClr) flushClear(gBackLow);
+	VTex* src = readOf(gBackLow);
+	int32_t sr[4] = {0, 0, (int32_t)src->w, (int32_t)src->h}, dr[4] = {0, 0, (int32_t)backW, (int32_t)backH};
+	int mode = rt::config.upscaler;
+	bool done = false;
+	if (mode == up::kFsr)
+	{
+		static VTex* easu = nullptr;
+		if (easu && (easu->w != backW || easu->h != backH)) { destroyTex(easu); easu = nullptr; }
+		if (!easu) { Fmt f; f.vk = VK_FORMAT_R8G8B8A8_UNORM; easu = createTex(backW, backH, 1, 1, 1, false, false, f, true, VkComponentMapping{}); }
+		if (easu && blitTo(src, 0, sr, easu, 0, 0, dr, true, 2, (float)src->w, (float)src->h))
+		{
+			int32_t fr[4] = {0, 0, (int32_t)backW, (int32_t)backH};
+			done = blitTo(easu, 0, fr, gBack, 0, 0, fr, true, 3, (float)backW, (float)backH);
+		}
+	}
+	if (!done) blitTo(src, 0, sr, gBack, 0, 0, dr, true, mode == up::kSgsr ? 1 : 0, (float)src->w, (float)src->h);
+	static int n = 0;
+	if (n++ < 1) log("vulkan: the 3D picture %ux%u upscaled (%s) to %ux%u for the interface", src->w, src->h, up::name(mode), backW, backH);
+}
+
 // A draw that samples the target it draws to (the water reads the scene for its refraction): OpenGL on a tiled GPU
 // gives it the contents from before the pass, Vulkan would give garbage. It reads a copy instead, made again only
 // when the target has been drawn to since.
@@ -1762,14 +1891,38 @@ VTex* brightPassCopy(VTex* src, const Target& t)
 		from = nullptr;
 		log("vulkan: bloom bright-pass reads a %ux%u copy of the %ux%u scene", w, h, src->w, src->h);
 	}
+	// a quarter-size copy (made from the half one: each step averages 2x2, nothing skipped) when the bright-pass target is
+	// small enough: its 5x5 reads then cover the same area of the scene from 16x fewer texels (2.1 ms -> a fraction at
+	// 2690x1260). /sdcard/ra3_noquarter: the half copy only.
+	static const bool noQuarter = access("/sdcard/ra3_noquarter", F_OK) == 0;
+	static VTex* quarter = nullptr;
+	bool useQ = !noQuarter && src->w >= 8 * t.w && src->h >= 8 * t.h;
+	uint32_t qw = w / 2, qh = h / 2;
+	if (useQ)
+	{
+		if (quarter && (quarter->w != qw || quarter->h != qh)) { destroyTex(quarter); quarter = nullptr; }
+		if (!quarter)
+		{
+			Fmt f; f.vk = VK_FORMAT_R16G16B16A16_SFLOAT;
+			quarter = createTex(qw, qh, 1, 1, 1, false, false, f, true, VkComponentMapping{});
+			if (quarter) { log("vulkan: bloom bright-pass reads a %ux%u copy (a quarter of the scene)", qw, qh); from = nullptr; }
+		}
+		if (!quarter) useQ = false;
+	}
 	if (from != src || fromContent != src->content)
 	{
 		int32_t sr[4] = {0, 0, (int32_t)(src->w & ~1u), (int32_t)(src->h & ~1u)}, dr[4] = {0, 0, (int32_t)w, (int32_t)h};
 		blitTo(src, 0, sr, half, 0, 0, dr, true);
+		if (useQ)
+		{
+			int32_t hr[4] = {0, 0, (int32_t)(qw * 2), (int32_t)(qh * 2)}, qr[4] = {0, 0, (int32_t)qw, (int32_t)qh};
+			blitTo(half, 0, hr, quarter, 0, 0, qr, true);
+		}
 		from = src; fromContent = src->content;
 		src->useSerial = gSerial;
 	}
 	half->useSerial = gSerial;
+	if (useQ) { quarter->useSerial = gSerial; return quarter; }
 	return half;
 }
 
@@ -1862,8 +2015,12 @@ bool currentTarget(Target& t)
 	Obj* rt = dev.rt0;
 	if (isBack(rt))
 	{
-		t.color = gBack; t.depth = gBackDepth; t.w = backW; t.h = backH;
-		return gBack && gBackDepth;
+		bool lo = !uiPhase();
+		t.color = lo ? gBackLow : gBack; t.depth = gBackDepth;
+		if (!t.color || !t.depth) return false;
+		t.w = t.color->w; t.h = t.color->h; t.s = t.color->ss;
+		t.depthUp = t.depth->ss < t.color->ss;
+		return true;
 	}
 	Obj* ow = texOwner(rt);
 	Fmt f = fmtOf(ow->fmt);
@@ -1873,6 +2030,7 @@ bool currentTarget(Target& t)
 	{
 		t.color = ensureTex(rt);
 		if (!t.color || t.color->depth) return false;
+		t.w = std::max(1u, t.color->w >> lvl); t.h = std::max(1u, t.color->h >> lvl); t.s = t.color->ss;
 		t.cLevel = lvl; t.cLayer = ow->iface == ICube && rt->iface == ISurface ? rt->face : 0;
 		if (ow->levels > 1 && (ow->usage & 0x400) && lvl == 0) ow->mipDirty = true;   // auto-mipmapped target
 	}
@@ -1882,8 +2040,10 @@ bool currentTarget(Target& t)
 		t.depth = ensureTex(ds);
 		if (t.depth)
 		{
-			Obj* dw = texOwner(ds);
-			t.w = std::min(t.w, dw->w); t.h = std::min(t.h, dw->h);   // the overlap (as OpenGL)
+			if (!t.color) { t.w = t.depth->w; t.h = t.depth->h; t.s = t.depth->ss; }
+			else if (t.depth->ss < t.color->ss) t.depthUp = true;   // (full size: upDepth)
+			else if (t.depth->ss > t.color->ss) t.depth = nullptr;   // (a full-size depth buffer with a scaled target: not used)
+			else { t.w = std::min(t.w, t.depth->w); t.h = std::min(t.h, t.depth->h); }   // the overlap (as OpenGL)
 		}
 	}
 	return t.color || t.depth;
@@ -2110,6 +2270,7 @@ void clear(uint32_t count, uint32_t rects, uint32_t flags, uint32_t color, float
 	flushBatch();
 	Target t;
 	if (!currentTarget(t)) return;
+	if (t.depthUp) { t.depth = (flags & 6) ? upDepth(t.depth, t.w, t.h) : nullptr; t.depthUp = false; }
 	VkClearAttachment a[2]; uint32_t na = 0;
 	if ((flags & 1) && t.color)
 	{
@@ -2164,8 +2325,9 @@ void clear(uint32_t count, uint32_t rects, uint32_t flags, uint32_t color, float
 	if (count && rects)
 		for (uint32_t i = 0; i < count; i++)
 		{
-			int32_t x1 = std::max(0, guest::load<int32_t>(rects + 16 * i)), y1 = std::max(0, guest::load<int32_t>(rects + 16 * i + 4));
-			int32_t x2 = std::min((int32_t)t.w, guest::load<int32_t>(rects + 16 * i + 8)), y2 = std::min((int32_t)t.h, guest::load<int32_t>(rects + 16 * i + 12));
+			auto sc = [&](int32_t v) { return t.s == 1.f ? v : (int32_t)lroundf(v * t.s); };
+			int32_t x1 = std::max(0, sc(guest::load<int32_t>(rects + 16 * i))), y1 = std::max(0, sc(guest::load<int32_t>(rects + 16 * i + 4)));
+			int32_t x2 = std::min((int32_t)t.w, sc(guest::load<int32_t>(rects + 16 * i + 8))), y2 = std::min((int32_t)t.h, sc(guest::load<int32_t>(rects + 16 * i + 12)));
 			if (x2 > x1 && y2 > y1) cr.push_back({{{x1, y1}, {(uint32_t)(x2 - x1), (uint32_t)(y2 - y1)}}, 0, 1});
 		}
 	else cr.push_back({{{0, 0}, {t.w, t.h}}, 0, 1});
@@ -2190,12 +2352,13 @@ void draw(const DrawCall& dc)
 	// the frame's statistics the interface code relies on (as the OpenGL renderer)
 	if (dev.rs[7] && !gUiNested) gUiWorldDraws++;
 	if (!gUiNested) { if (vs->hash == kAptVs) gAptDraws++; else if (vs->hash == kVideoVs) gVideoDraws++; }
+	if (!gUiNested && gSS < 1.f && (vs->hash == kAptVs || vs->hash == kVideoVs) && isBack(dev.rt0) && !uiPhase()) { flushBatch(); enterUiPhase(); }
 	if (gBat.open)
 	{
 		if (!dc.upVerts && !gUiNested && batchAppend(dc))
 		{
 			gDraws++; gDrawsTotal++; gPassDraws++;
-			if (Target t; currentTarget(t)) { if (t.color) t.color->content++; if (t.depth) t.depth->content++; }
+			if (Target t; currentTarget(t)) { if (t.color) t.color->content++; if (t.depth && !t.depthUp) t.depth->content++; }
 			return;
 		}
 		flushBatch();
@@ -2230,16 +2393,18 @@ void draw(const DrawCall& dc)
 	Target t;
 	if (!currentTarget(t)) SKIP();
 	const bool needDepth = t.depth && (dev.rs[7] || dev.rs[14] || dev.rs[52]);
+	if (t.depthUp) { t.depth = needDepth ? upDepth(t.depth, t.w, t.h) : nullptr; t.depthUp = false; if (needDepth && !t.depth) SKIP(); }
 	PHASE(0);
 	bool precise = rt::config.fastShaders && vs->info.relC;
 	if (rt::config.fastShaders && !precise)
 		for (int i = 0; i < 16 && !precise; i++) if (ps->info.samplerType[i] && dev.tex[i] && (dev.tex[i]->usage & 3)) precise = true;
-	VkShaderModule pm = psModule(ps, vs, precise);
+	VkShaderModule pm = psModule(ps, vs, precise, ps->info.usesFragCoord && t.s != 1.f);
 	if (!pm) SKIP();
 
 	// textures: uploaded, mip chains built and in the sampling layout before the pass starts
 	VkImageView views[16]; VkSampler samps[16]; uint32_t mask = 0;
 	bool selfRead = false;
+	bool readsHolder = false;   // reads the texture that holds the target's own contents (see VTex::pendSrc)
 	for (int i = 0; i < 16; i++)
 	{
 		int st = ps->info.samplerType[i] ? ps->info.samplerType[i] : vs->info.samplerType[i];
@@ -2252,6 +2417,7 @@ void draw(const DrawCall& dc)
 			Obj* ow = texOwner(o);
 			int okind = ow->iface == ICube ? 1 : ow->iface == IVolume ? 2 : 0;
 			if (okind == kind) tx = readOf(ensureTex(o));   // (a target whose contents a texture holds: read there)
+			if (tx && t.color && t.color->pendSrc == tx) readsHolder = true;
 			if (tx && (tx == t.color || tx == t.depth)) selfRead = true;
 			if (tx && (tx == t.color || (tx == t.depth && needDepth))) tx = feedback(tx, tx == t.color ? t.cLevel : 0, tx == t.color ? t.cLayer : 0);   // reads its own target
 			if (tx && ow->mipDirty && tx->levels > 1 && !tx->depth) { genMips(tx); ow->mipDirty = false; }
@@ -2269,6 +2435,27 @@ void draw(const DrawCall& dc)
 		// a draw that does not use the depth buffer does not open a pass with it (a full-screen effect then neither
 		// reads nor writes the 10 MB depth buffer); it stays in an open pass that has it
 		Target pt = t;
+		// The scene copied into a texture, then drawn back over its whole target through that texture (a full-screen
+		// effect, one or two triangles, nothing blended, tested or masked): the target's own contents would only be
+		// overwritten, so they are not copied back first (1.2 ms a frame at 2690x1260). /sdcard/ra3_noskipback: off.
+		static const bool noSkip = access("/sdcard/ra3_noskipback", F_OK) == 0;
+		if (readsHolder && !noSkip && t.color && t.color->pendSrc && t.cLevel == 0 && t.cLayer == 0 && !(gInPass && gPass.color == t.color)
+			&& dc.primCount <= 2 && (dc.prim == 4 || dc.prim == 5 || dc.prim == 6) && !dev.rs[27] && !dev.rs[15] && (dev.rs[168] & 0xf) == 0xf
+			&& (!dev.rs[7] || dev.rs[23] == 8) && !dev.rs[52] && !dev.rs[152]
+			&& dev.vp[0] == 0 && dev.vp[1] == 0 && (!dev.vp[2] || dev.vp[2] >= t.w) && (!dev.vp[3] || dev.vp[3] >= t.h)
+			&& (!dev.rs[174] || (dev.scissor[0] <= 0 && dev.scissor[1] <= 0 && dev.scissor[2] >= (int32_t)t.w && dev.scissor[3] >= (int32_t)t.h)))
+		{
+			bool inst = false;
+			for (int si = 0; si < 16; si++) if (dev.streams[si].freq & 0xc0000000u) inst = true;
+			if (!inst)
+			{
+				endPass();
+				beforeWrite(t.color, true);
+				gSt.backSkips++;
+				static int n = 0;
+				if (n++ < 3) log("vulkan: a full-screen effect redraws its %ux%u target from the copy: no copy back", t.w, t.h);
+			}
+		}
 		if (!needDepth)
 		{
 			if (gInPass && gPass.color == t.color && gPass.cLevel == t.cLevel && gPass.cLayer == t.cLayer && (gPass.depth == t.depth || !gPass.depth)) pt = gPass;
@@ -2397,6 +2584,7 @@ void draw(const DrawCall& dc)
 	{
 		uint32_t vx = dev.vp[0], vy = dev.vp[1], vw = dev.vp[2], vh = dev.vp[3];
 		if (!vw || !vh) { vx = vy = 0; vw = t.w; vh = t.h; }
+		else if (t.s != 1.f) { vx = (uint32_t)lroundf(vx * t.s); vy = (uint32_t)lroundf(vy * t.s); vw = std::max(1u, (uint32_t)lroundf(vw * t.s)); vh = std::max(1u, (uint32_t)lroundf(vh * t.s)); }
 		VkViewport v{(float)vx, (float)vy, (float)vw, (float)vh, dev.vpZ[0], dev.vpZ[1]};
 		if (full || memcmp(&v, &S.vp, sizeof v)) { vkCmdSetViewport(C, 0, 1, &v); S.vp = v; }
 		VkRect2D sc{{0, 0}, {t.w, t.h}};
@@ -2404,6 +2592,7 @@ void draw(const DrawCall& dc)
 		{
 			float x0 = dev.scissor[0], y0 = dev.scissor[1], x1 = dev.scissor[2], y1 = dev.scissor[3];
 			if (kUi != 0.f) { float s = kUi + 1.f; x0 = ax + (x0 - ax) * s; y0 = ay + (y0 - ay) * s; x1 = ax + (x1 - ax) * s; y1 = ay + (y1 - ay) * s; }   // the panel's clip grows with it
+			if (t.s != 1.f) { x0 *= t.s; y0 *= t.s; x1 *= t.s; y1 *= t.s; }
 			int32_t ix0 = std::max(0, (int32_t)x0), iy0 = std::max(0, (int32_t)y0), ix1 = std::min((int32_t)t.w, (int32_t)(x1 + 0.5f)), iy1 = std::min((int32_t)t.h, (int32_t)(y1 + 0.5f));
 			sc = {{ix0, iy0}, {(uint32_t)std::max(0, ix1 - ix0), (uint32_t)std::max(0, iy1 - iy0)}};
 		}
@@ -2515,7 +2704,7 @@ void draw(const DrawCall& dc)
 	{
 		Push p{};
 		p.ui[0] = axN; p.ui[1] = ayN; p.ui[2] = kUi;
-		uint32_t vw = dev.vp[2] ? dev.vp[2] : t.w, vh = dev.vp[3] ? dev.vp[3] : t.h;
+		uint32_t vw = dev.vp[2] ? (uint32_t)lroundf(dev.vp[2] * t.s) : t.w, vh = dev.vp[3] ? (uint32_t)lroundf(dev.vp[3] * t.s) : t.h;
 		p.hp[0] = vw ? 1.f / vw : 0.f; p.hp[1] = vh ? 1.f / vh : 0.f;
 		p.bgra = 0;
 		for (int i = 0; i < 16; i++) { if (dev.vsB[i]) p.vsb |= 1u << i; if (dev.psB[i]) p.psb |= 1u << i; }
@@ -2739,13 +2928,14 @@ void stretchRect(Obj* src, const int32_t* sr, Obj* dst, const int32_t* dr, uint3
 	if (!gOk) return;
 	flushBatch();
 	ensureBack();
+	// (sizes of the images: a scaled target's rectangles scaled too)
 	auto side = [&](Obj* o, VTex*& t, uint32_t& level, uint32_t& layer, uint32_t& w, uint32_t& h) {
-		if (isBack(o)) { t = gBack; level = layer = 0; w = backW; h = backH; return; }
+		if (isBack(o)) { t = uiPhase() ? gBack : gBackLow; level = layer = 0; w = t ? t->w : backW; h = t ? t->h : backH; return; }
 		Obj* ow = texOwner(o);
 		t = ensureTex(o);
 		level = o->iface == ISurface ? o->level : 0;
 		layer = ow->iface == ICube && o->iface == ISurface ? o->face : 0;
-		w = std::max(1u, ow->w >> level); h = std::max(1u, ow->h >> level);
+		w = std::max(1u, (t ? t->w : ow->w) >> level); h = std::max(1u, (t ? t->h : ow->h) >> level);
 	};
 	VTex *s, *d; uint32_t sl, sa, sw, sh, dl, da, dw, dh;
 	side(src, s, sl, sa, sw, sh);
@@ -2753,8 +2943,9 @@ void stretchRect(Obj* src, const int32_t* sr, Obj* dst, const int32_t* dr, uint3
 	if (!s || !d || s == d) return;
 	if (s->depth || d->depth) { static int n = 0; if (n++ < 4) log("vulkan: depth StretchRect not supported"); return; }
 	int32_t a[4] = {0, 0, (int32_t)sw, (int32_t)sh}, b[4] = {0, 0, (int32_t)dw, (int32_t)dh};
-	if (sr) memcpy(a, sr, 16);
-	if (dr) memcpy(b, dr, 16);
+	if (sr) { memcpy(a, sr, 16); if (s->ss != 1.f) for (int i = 0; i < 4; i++) a[i] = (int32_t)lroundf(a[i] * s->ss); }
+	if (dr) { memcpy(b, dr, 16); if (d->ss != 1.f) for (int i = 0; i < 4; i++) b[i] = (int32_t)lroundf(b[i] * d->ss); }
+	if (s->ss != d->ss) filter = 2;   // between the scaled 3D and full size: filtered
 	if (sl == 0 && dl == 0 && sa == 0 && da == 0 && a[0] == 0 && a[1] == 0 && a[2] == (int32_t)sw && a[3] == (int32_t)sh && b[0] == 0 && b[1] == 0 && b[2] == (int32_t)dw && b[3] == (int32_t)dh
 		&& swapCopy(s, d))
 	{
@@ -2822,6 +3013,7 @@ bool present(int sw, int sh)
 	uint32_t idx = 0; VkImage img = VK_NULL_HANDLE; VkExtent2D ext{}; VkFormat fmt = VK_FORMAT_UNDEFINED;
 	uint32_t gen = 0;
 	if (vkb::rebuildPending()) cq::waitIdle();   // the old swapchain's images may still be in queued commands
+	enterUiPhase();   // (a frame without an interface: its 3D upscaled now)
 	bool have = vkb::acquire(F->acq, idx, img, ext, fmt, gen);
 	// pre-rotation: the screen image is the landscape picture turned; rectangles move by the Android guide's table
 	const int rot = have ? vkb::rotation() : 0;
@@ -2896,7 +3088,7 @@ bool present(int sw, int sh)
 		VTex* upSrc = readOf(gBack);
 		{
 			static bool logged = false;
-			int mode = rt::config.upscaler;
+			int mode = gSS < 1.f ? up::kBilinear : rt::config.upscaler;   // (the 3D scaled: upscaled before the interface)
 			if (!logged) { logged = true; log("vulkan: upscaler %s (%ux%u -> %dx%d)", up::name(mode), backW, backH, vw, vh); }
 			if (mode == up::kSgsr) upKind = 1;
 			else if (mode == up::kFsr && vw > 0 && vh > 0)
@@ -3008,7 +3200,7 @@ bool present(int sw, int sh)
 		if (cq::gOn) log("vulkan perf: recording thread %.2f ms per frame", gSt.recNs / 1e6 / f);
 		log("vulkan perf: attachments not written back: %.1f per frame in the frame, %.1f across frames (%u times read after all)", gSt.storesDropped / f, gSt.storesPredicted / f, gSt.storeMisses);
 		log("vulkan perf: merged draws: %.0f per frame added to %.0f instanced draws", gSt.batched / f, gSt.batches / f);
-		log("vulkan perf: clears done on their own %.1f per frame; copies avoided by swapping %.1f per frame (%.1f copied back later, %.1f never needed)", gClearFlushes / f, gSt.swaps / f, gSt.swapResolves / f, gSt.swapFree / f);
+		log("vulkan perf: clears done on their own %.1f per frame; copies avoided by swapping %.1f per frame (%.1f copied back later, %.1f never needed, %.1f redrawn whole)", gClearFlushes / f, gSt.swaps / f, gSt.swapResolves / f, gSt.swapFree / f, gSt.backSkips / f);
 		gClearFlushes = 0;
 		log("vulkan perf: per frame KB: ring %.0f, buffer copies %.0f, buffer renames %.1f (%.0f KB), texture uploads %.1f (%.0f KB), vertices converted %.0f (%u rebuilds)",
 			gSt.ringBytes / 1024.0 / f, gSt.copyBytes / 1024.0 / f, gSt.renames / f, gSt.renameBytes / 1024.0 / f, gSt.texUploads / f, gSt.uploadBytes / 1024.0 / f, gSt.convVerts / f, gSt.convRebuilds);
