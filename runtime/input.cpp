@@ -334,12 +334,37 @@ void padButton(int b, bool down)
 }
 void padUpdate(int b) { padButton(b, padKeyDown[b] || padAxisDown[b]); }
 
+bool tpDown = false, tpMoved = false, tpDrag = false, tpTwoMoved = false, tpPan = false, tpRot = false;
+
+// the cursor (mouse, gamepad, touchpad) at an edge of the picture scrolls the map that way, as on the PC (the game does not
+// do it by itself here): the arrow keys held while it stays there
+bool edgeHeld[4];   // left, up, right, down
+void edgeScroll(int64_t)
+{
+	static const int vks[4] = {0x25, 0x26, 0x27, 0x28};
+	bool want[4] = {};
+	if (cursorShown && cSX >= 0 && !padPan && !padRot && !tpPan && !tpRot && !mDown)
+	{
+		float m = std::max(3.f, scrH / 200.f);
+		want[0] = cSX <= vx + m; want[2] = cSX >= vx + vw - 1 - m;
+		want[1] = cSY <= vy + m; want[3] = cSY >= vy + vh - 1 - m;
+	}
+	for (int i = 0; i < 4; i++)
+	{
+		if (want[i] == edgeHeld[i]) continue;
+		edgeHeld[i] = want[i];
+		keyEvent(vks[i], want[i]);
+		static int logged = 0;
+		if (want[i] && logged++ < 5) log("input: edge scroll (%s)", i == 0 ? "left" : i == 1 ? "up" : i == 2 ? "right" : "down");
+	}
+}
+
 // per frame (game thread): sticks and held buttons
 void padTick(int64_t now)
 {
 	float dt = std::min(0.1f, std::max(0.f, (now - lastPadTick) / 1000.f));
 	lastPadTick = now;
-	if (!padSeen) return;
+	if (!padSeen) { edgeScroll(now); return; }
 	float panX = 0, panY = 0, rotX = 0, zoomY = 0, cvX = 0, cvY = 0;
 	float st[2][2] = {{axLX, axLY}, {axRX, axRY}};
 	for (int s = 0; s < 2; s++)
@@ -408,13 +433,13 @@ void padTick(int64_t now)
 		}
 		else endPadPan();
 	}
+	edgeScroll(now);
 	// zoom: the stick (camera role) and held d-pad buttons
 	if (zoomY != 0) { zoomAcc += -zoomY * 10.f * dt; int n = (int)truncf(zoomAcc); if (n) { zoomAcc -= n; cursorHome(); wheel(n); } }
 	if (zoomHoldDir && now >= zoomNextAt) { wheel(zoomHoldDir); zoomNextAt = now + 110; }
 }
 
 // ---- touchpad mode
-bool tpDown = false, tpMoved = false, tpDrag = false, tpTwoMoved = false, tpPan = false, tpRot = false;
 int tpMax = 0;
 int64_t tpDownAt = 0, tpTapAt = -100000, tpTwoAt = 0;
 float tpX = 0, tpY = 0, tpCX = 0, tpCY = 0, tpDist = 0, tpWheel = 0;
