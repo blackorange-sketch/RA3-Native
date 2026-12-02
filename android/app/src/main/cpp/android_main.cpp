@@ -190,6 +190,155 @@ void requestAllFilesAccess(android_app* app)
 }
 
 bool quietStart = false;   // launched from the launcher: loading screen instead of the log console
+
+// The loading screen the launcher painted (<data>/loading.bin, LauncherActivity.writeLoadingScreen): the background
+// with the titles in the launcher's fonts, glyphs for the percentage and a few tips. Here only the moving parts:
+// the percentage, a tip changing every few seconds, embers rising and the hazard stripes (the progress bar)
+// scrolling. false: no such file (the plain screen below is drawn instead).
+struct LoadPic
+{
+	bool tried = false, ok = false;
+	int w = 0, h = 0, pctX = 0, pctY = 0, tipCX = 0, tipY = 0;
+	uint32_t pctCol = 0, tipCol = 0;   // memory order R, G, B, A
+	std::vector<uint32_t> bg;          // at the screen's size
+	int gh = 0, gw[11] = {};
+	std::vector<uint8_t> glyph[11];    // 0-9, %
+	struct Tip { int w, h; std::vector<uint8_t> a; };
+	std::vector<Tip> tips;
+} gLoad;
+static inline void blendPx(uint32_t& d, uint32_t col, int a)
+{
+	if (a <= 0) return;
+	if (a >= 255) { d = col | 0xff000000u; return; }
+	uint32_t r = ((d & 255) * (255 - a) + (col & 255) * a) / 255, g = (((d >> 8) & 255) * (255 - a) + ((col >> 8) & 255) * a) / 255, bl = (((d >> 16) & 255) * (255 - a) + ((col >> 16) & 255) * a) / 255;
+	d = 0xff000000u | (bl << 16) | (g << 8) | r;
+}
+static bool loadingScreen(uint32_t* px, int stride, int W, int H, float progress, uint64_t nowMs)
+{
+	LoadPic& L = gLoad;
+	if (!L.tried)
+	{
+		L.tried = true;
+		FILE* f = fopen((rt::config.dataRoot + "/loading.bin").c_str(), "rb");
+		if (!f) return false;
+		auto rd = [&](void* p, size_t n) { return fread(p, 1, n, f) == n; };
+		auto rdi = [&](int& v) { int32_t x = 0; bool k = rd(&x, 4); v = x; return k; };
+		char magic[4]; int ver = 0, sw = 0, sh = 0, pc = 0, tc = 0;
+		bool good = rd(magic, 4) && !memcmp(magic, "RA3L", 4) && rdi(ver) && ver == 1 && rdi(sw) && rdi(sh) && sw > 0 && sh > 0 && sw <= 8192 && sh <= 8192
+			&& rdi(L.pctX) && rdi(L.pctY) && rdi(pc) && rdi(L.tipCX) && rdi(L.tipY) && rdi(tc);
+		std::vector<uint32_t> pic;
+		if (good) { pic.resize((size_t)sw * sh); good = rd(pic.data(), pic.size() * 4); }
+		if (good) good = rdi(L.gh) && L.gh > 0 && L.gh < 512;
+		for (int i = 0; good && i < 11; i++) good = rdi(L.gw[i]) && L.gw[i] >= 0 && L.gw[i] < 512;
+		for (int i = 0; good && i < 11; i++) { L.glyph[i].resize((size_t)L.gw[i] * L.gh); good = rd(L.glyph[i].data(), L.glyph[i].size()); }
+		int nt = 0;
+		if (good) good = rdi(nt) && nt >= 0 && nt < 64;
+		for (int i = 0; good && i < nt; i++)
+		{
+			LoadPic::Tip t;
+			good = rdi(t.w) && rdi(t.h) && t.w > 0 && t.h > 0 && t.w <= 8192 && t.h < 512;
+			if (good) { t.a.resize((size_t)t.w * t.h); good = rd(t.a.data(), t.a.size()); }
+			if (good) L.tips.push_back(std::move(t));
+		}
+		fclose(f);
+		if (!good) { L.tips.clear(); return false; }
+		auto argbToMem = [](int c) { uint32_t u = (uint32_t)c; return 0xff000000u | ((u & 255) << 16) | (u & 0xff00) | ((u >> 16) & 255); };
+		L.pctCol = argbToMem(pc); L.tipCol = argbToMem(tc);
+		// the screen may differ a little from what the launcher measured: the picture stretched to it
+		L.w = W; L.h = H;
+		L.bg.resize((size_t)W * H);
+		for (int y = 0; y < H; y++)
+		{
+			const uint32_t* row = pic.data() + (size_t)(y * sh / H) * sw;
+			for (int x = 0; x < W; x++) L.bg[(size_t)y * W + x] = row[x * sw / W] | 0xff000000u;
+		}
+		L.pctX = L.pctX * W / sw; L.pctY = L.pctY * H / sh; L.tipCX = L.tipCX * W / sw; L.tipY = L.tipY * H / sh;
+		L.ok = true;
+	}
+	if (!L.ok || L.w != W || L.h != H) return false;
+	for (int y = 0; y < H; y++) memcpy(px + (size_t)y * stride, L.bg.data() + (size_t)y * W, (size_t)W * 4);
+	const int dp = std::max(1, H / 400);
+	auto mask = [&](int x0, int y0, int w, int h, const uint8_t* a, uint32_t col, float fade) {
+		for (int y = 0; y < h; y++)
+		{
+			int Y = y0 + y;
+			if (Y < 0 || Y >= H) continue;
+			for (int x = 0; x < w; x++)
+			{
+				int X = x0 + x;
+				if (X < 0 || X >= W) continue;
+				blendPx(px[(size_t)Y * stride + X], col, (int)(a[(size_t)y * w + x] * fade));
+			}
+		}
+	};
+	// embers rising and swaying
+	struct Ember { float x, y, vx, vy, life, max, sz; };
+	static Ember em[40];
+	static uint64_t lastMs = 0;
+	static uint32_t seed = 12345;
+	auto rnd = [&] { seed = seed * 1664525u + 1013904223u; return (seed >> 8) / 16777216.f; };
+	float dt = lastMs ? std::min(0.1f, (nowMs - lastMs) / 1000.f) : 0.f;
+	if (!lastMs) for (auto& e : em) { e.x = rnd() * W; e.y = rnd() * H; e.vx = (rnd() - 0.5f) * 14 * dp; e.vy = -(16 + rnd() * 36) * dp; e.max = 3 + rnd() * 5; e.life = rnd() * e.max; e.sz = 1 + rnd() * 1.8f; }
+	lastMs = nowMs;
+	for (int i = 0; i < 40; i++)
+	{
+		Ember& e = em[i];
+		e.life += dt;
+		if (e.life >= e.max || e.y < -10) { e.x = rnd() * W; e.y = H + 4.f; e.vx = (rnd() - 0.5f) * 14 * dp; e.vy = -(16 + rnd() * 36) * dp; e.max = 3 + rnd() * 5; e.life = 0; e.sz = 1 + rnd() * 1.8f; continue; }
+		e.x += (e.vx + std::sin(nowMs * 0.002f + i) * 6 * dp) * dt;
+		e.y += e.vy * dt;
+		float k = e.life / e.max, fade = k < 0.15f ? k / 0.15f : 1.f - (k - 0.15f) / 0.85f;
+		int a = (int)(220 * std::max(0.f, fade)), r = std::max(1, (int)(e.sz * dp + 0.5f));
+		uint32_t col = i % 3 == 0 ? 0xff7ad2ffu : 0xff2a8affu;   // memory order: (255, 210, 122) / (255, 138, 42)
+		for (int y = -r + 1; y < r; y++)
+			for (int x = -r + 1; x < r; x++)
+			{
+				int X = (int)e.x + x, Y = (int)e.y + y;
+				if (X >= 0 && X < W && Y >= 0 && Y < H) blendPx(px[(size_t)Y * stride + X], col, a);
+			}
+	}
+	// the percentage after LOADING
+	char num[8];
+	snprintf(num, sizeof num, "%d%%", (int)(progress * 100.f + 0.5f));
+	int x = L.pctX;
+	for (const char* c = num; *c; c++)
+	{
+		int g = *c == '%' ? 10 : *c - '0';
+		if (g < 0 || g > 10) continue;
+		mask(x, L.pctY, L.gw[g], L.gh, L.glyph[g].data(), L.pctCol, 1.f);
+		x += L.gw[g];
+	}
+	// a tip every 6 seconds, fading in and out
+	if (!L.tips.empty())
+	{
+		uint64_t per = 6000, k = nowMs / per, ph = nowMs % per;
+		const LoadPic::Tip& t = L.tips[k % L.tips.size()];
+		float fade = ph < 400 ? ph / 400.f : ph > per - 400 ? (per - ph) / 400.f : 1.f;
+		mask(L.tipCX - t.w / 2, L.tipY, t.w, t.h, t.a.data(), L.tipCol, fade);
+	}
+	// red rule + hazard stripes scrolling, lit as far as the progress
+	int bh = 8 * dp, off = (int)((nowMs / 25) % (uint64_t)(bh * 2));
+	for (int y = H - bh - 3 * dp; y < H - bh; y++)
+		for (int xx = 0; xx < W; xx++) px[(size_t)y * stride + xx] = 0xff0c0a6e;   // RED_DARK
+	int fill = (int)(W * progress);
+	for (int y = H - bh; y < H; y++)
+		for (int xx = 0; xx < W; xx++)
+		{
+			int d = (xx + (H - y) + bh * 2 - off) % (bh * 2);
+			uint32_t c = 0xff111111;
+			if (d < bh) c = xx <= fill ? 0xff1ac2ffu : 0xff163c4au;   // YELLOW lit / dim
+			px[(size_t)y * stride + xx] = c;
+		}
+	// a glow at the head of the progress
+	for (int y = H - bh - 3 * dp - 6 * dp; y < H - bh - 3 * dp; y++)
+		for (int xx = std::max(0, fill - 40 * dp); xx < std::min(W, fill + 2 * dp); xx++)
+		{
+			float k = 1.f - (float)(fill - xx) / (40.f * dp), v = 1.f - (float)(H - bh - 3 * dp - y) / (6.f * dp);
+			blendPx(px[(size_t)y * stride + xx], 0xff1ac2ffu, (int)(110 * std::max(0.f, std::min(1.f, k)) * v));
+		}
+	return true;
+}
+
 static uint64_t rtNowMs() { return (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 void draw(ANativeWindow* w)
 {
@@ -202,8 +351,9 @@ void draw(ANativeWindow* w)
 	b.bits = cpuBuf.data();
 	auto unlockAndPost = [&] { gfx::postOverlay(cpuBuf.data(), b.width, b.height); if (!gfx::ownedByGame()) gfx::drawOverlayAndPresent(); };
 	uint32_t* px = (uint32_t*)b.bits;
-	for (int y = 0; y < b.height; y++)
-		for (int x = 0; x < b.width; x++) px[y * b.stride + x] = 0xff101418;
+	if (!quietStart || picking)   // (the loading screen paints every pixel itself)
+		for (int y = 0; y < b.height; y++)
+			for (int x = 0; x < b.width; x++) px[y * b.stride + x] = 0xff101418;
 	const int scale = picking ? 3 : (b.width >= 1600 ? 2 : 1), cw = 8 * scale, ch = 16 * scale;
 	pickCh = ch;
 	int cols = b.width / cw - 1, rows = b.height / ch - 2;
@@ -244,6 +394,22 @@ void draw(ANativeWindow* w)
 	{
 		// started from the launcher: the launcher's backdrop with a progress bar (the console returns on errors)
 		const int W = b.width, H = b.height, dp = std::max(1, H / 400);
+		uint64_t nowMs = rtNowMs();
+		// progress: bytes the game has read so far against what the last start needed before its first frame
+		uint64_t rb0 = 0, ru0 = 0, rc0 = 0;
+		rt::ioStats(rb0, ru0, rc0);
+		static uint64_t expect0 = 0;
+		if (!expect0)
+		{
+			expect0 = 400ull << 20;   // first start: a guess
+			if (FILE* f = fopen((rt::config.dataRoot + "/loadbytes").c_str(), "r")) { unsigned long long v = 0; if (fscanf(f, "%llu", &v) == 1 && v > (16ull << 20)) expect0 = v; fclose(f); }
+		}
+		static float shown0 = 0.f;
+		{
+			float prog = started ? std::min(0.97f, (float)rb0 / (float)expect0) : 0.f;
+			shown0 += (prog - shown0) * 0.2f;
+		}
+		if (loadingScreen(px, b.stride, W, H, shown0, nowMs)) { unlockAndPost(); return; }
 		static std::vector<uint32_t> bg;
 		static int bgW = 0, bgH = 0;
 		if (bgW != W || bgH != H)
@@ -558,7 +724,8 @@ void android_main(android_app* app)
 	{
 		int ev;
 		android_poll_source* src;
-		while (ALooper_pollOnce(100, nullptr, &ev, (void**)&src) >= 0)
+		// (about 20 frames a second while the loading screen moves)
+		while (ALooper_pollOnce(quietStart && started && !gfx::ownedByGame() ? 50 : 100, nullptr, &ev, (void**)&src) >= 0)
 			if (src) src->process(app, src);
 
 		if (!started && window)

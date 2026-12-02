@@ -958,8 +958,154 @@ public class LauncherActivity extends Activity {
         try (FileOutputStream o = new FileOutputStream(new File(getFilesDir(), "launcher.cfg"))) {
             o.write(cfg.toString().getBytes("UTF-8"));
         } catch (Exception ignored) {}
+        writeLoadingScreen();
         startActivity(new Intent(this, gameActivity()));
         finish();
+    }
+
+    // ---------------------------------------------------------------- the game's loading screen
+    // The screen the game shows while it starts is drawn by the native side; here its still parts are painted in the
+    // launcher's style and fonts (the backdrop, the titles, LOADING) with the glyphs of the percentage and a few tips,
+    // to <files>/loading.bin (redrawn when the build or the screen size changes). The native side adds the moving parts.
+    static final String[] TIPS = {
+        "TWO-FINGER DRAG TURNS THE CAMERA  •  ITS SPEED IS IN THE LAUNCHER, CONTROLS",
+        "THE BUTTONS ALONG THE TOP OF THE SCREEN ACT AS KEYBOARD KEYS AND MOUSE BUTTONS",
+        "HUD SIZE, BUTTON SIZE AND OPACITY  •  LAUNCHER, CONTROLS",
+        "VULKAN RENDERER AND THE PERFORMANCE OVERLAY  •  LAUNCHER, GRAPHICS",
+        "THE FIRST START PREPARES THE SHADERS AND TAKES LONGER  •  LATER STARTS ARE FASTER",
+        "WIDE SCREEN SHOWS MORE OF THE MAP  •  LAUNCHER, GRAPHICS",
+    };
+
+    void writeLoadingScreen() {
+        try {
+            android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+            getWindowManager().getDefaultDisplay().getRealMetrics(dm);
+            final int W = Math.max(dm.widthPixels, dm.heightPixels), H = Math.min(dm.widthPixels, dm.heightPixels);
+            if (W <= 0 || H <= 0) return;
+            File out = new File(getFilesDir(), "loading.bin"), stampFile = new File(getFilesDir(), "loading.stamp");
+            String stamp = BuildConfig.BUILD_ID + " " + W + "x" + H + " 1";
+            if (out.exists() && readText(stampFile).trim().equals(stamp)) return;
+
+            android.graphics.Bitmap bg = android.graphics.Bitmap.createBitmap(W, H, android.graphics.Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(bg);
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setShader(new LinearGradient(0, 0, 0, H, 0xff0d0e11, 0xff040404, Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, W, H, p);
+            p.setShader(new RadialGradient(W * 0.5f, H * 0.42f, Math.max(W, H) * 0.55f, 0x70a00d10, 0x00000000, Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, W, H, p);
+            // smoke and two searchlights, as the launcher's backdrop (still)
+            java.util.Random r = new java.util.Random(7);
+            int[] cols = {0x2a5a0b0d, 0x22303338, 0x20701013, 0x1c2a2c30};
+            for (int col : cols) {
+                float rad = Math.max(W, H) * (0.22f + 0.1f * r.nextFloat()), x = W * (0.1f + 0.8f * r.nextFloat()), y = H * (0.25f + 0.6f * r.nextFloat());
+                p.setShader(new RadialGradient(x, y, rad, col, 0x00000000, Shader.TileMode.CLAMP));
+                c.drawCircle(x, y, rad, p);
+            }
+            float len = H * 1.25f, half = H * 0.16f;
+            Path beam = new Path();
+            beam.moveTo(-dp(6), 0); beam.lineTo(dp(6), 0); beam.lineTo(half, -len); beam.lineTo(-half, -len); beam.close();
+            p.setShader(new LinearGradient(0, 0, 0, -len, 0x24fff1d6, 0x00fff1d6, Shader.TileMode.CLAMP));
+            c.save(); c.translate(W * 0.2f, H + dp(10)); c.rotate(-18); c.drawPath(beam, p); c.restore();
+            c.save(); c.translate(W * 0.78f, H + dp(10)); c.rotate(20); c.drawPath(beam, p); c.restore();
+            p.setShader(null);
+            p.setColor(0x10ffffff);
+            for (int y = 0; y < H; y += Math.max(2, dp(3))) c.drawRect(0, y, W, y + 1, p);
+            p.setShader(new RadialGradient(W * 0.5f, H * 0.5f, Math.max(W, H) * 0.72f, new int[]{0x00000000, 0x00000000, 0xb0000000}, new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, W, H, p);
+            p.setShader(null);
+            p.setColor(0x55d0161a);
+            c.drawRect(0, dp(6), W, dp(7), p);
+
+            // titles, centred
+            Paint t = new Paint(Paint.ANTI_ALIAS_FLAG);
+            t.setTypeface(condensedBold);
+            t.setTextAlign(Paint.Align.CENTER);
+            float cy = H * 0.40f;
+            t.setTextSize(H * 0.034f); t.setLetterSpacing(0.3f); t.setColor(TEXT_DIM);
+            c.drawText("COMMAND & CONQUER", W / 2f, cy - H * 0.115f, t);
+            t.setTextSize(H * 0.13f); t.setLetterSpacing(0.04f); t.setColor(RED);
+            t.setShadowLayer(H * 0.02f, 0, H * 0.006f, 0xcc000000);
+            c.drawText("RED ALERT 3", W / 2f, cy, t);
+            t.clearShadowLayer();
+            t.setTextSize(H * 0.028f); t.setLetterSpacing(0.35f); t.setColor(YELLOW);
+            c.drawText(BuildConfig.STEAM ? "NATIVE  •  ANDROID  •  STEAM" : "NATIVE  •  ANDROID", W / 2f, cy + H * 0.06f, t);
+            // a red rule under the titles
+            p.setColor(RED);
+            c.drawRect(W / 2f - H * 0.22f, cy + H * 0.085f, W / 2f + H * 0.22f, cy + H * 0.085f + dp(2), p);
+            // LOADING, the percentage follows it (glyphs below, drawn by the native side)
+            Paint g = new Paint(Paint.ANTI_ALIAS_FLAG);
+            g.setTypeface(condensedBold);
+            g.setTextSize(H * 0.04f);
+            g.setLetterSpacing(0.2f);
+            String loading = "LOADING  ";
+            float lw = g.measureText(loading), pw = g.measureText("100%");
+            float lx = W / 2f - (lw + pw) / 2f;
+            Paint.FontMetrics fm = g.getFontMetrics();
+            int gh = (int) Math.ceil(fm.descent - fm.ascent) + 2;
+            float base = cy + H * 0.2f;
+            g.setColor(TEXT);
+            c.drawText(loading, lx, base, g);
+            int pctX = (int) (lx + lw), pctY = (int) (base + fm.ascent) - 1;
+            int tipY = (int) (H * 0.80f);
+
+            java.io.ByteArrayOutputStream mem = new java.io.ByteArrayOutputStream();
+            java.nio.ByteBuffer hdr = java.nio.ByteBuffer.allocate(4 * 10).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            hdr.put(new byte[]{'R', 'A', '3', 'L'}).putInt(1).putInt(W).putInt(H).putInt(pctX).putInt(pctY).putInt(YELLOW).putInt(W / 2).putInt(tipY).putInt(TEXT_DIM);
+            java.io.BufferedOutputStream o = new java.io.BufferedOutputStream(new FileOutputStream(out), 1 << 20);
+            o.write(hdr.array());
+            java.nio.ByteBuffer px = java.nio.ByteBuffer.allocate(bg.getByteCount());
+            bg.copyPixelsToBuffer(px);   // R, G, B, A in memory (opaque, so premultiplying changes nothing)
+            o.write(px.array(), 0, W * H * 4);
+            bg.recycle();
+            // the glyphs 0-9 and %, one height
+            String gl = "0123456789%";
+            byte[][] glyphs = new byte[gl.length()][];
+            int[] gw = new int[gl.length()];
+            for (int i = 0; i < gl.length(); i++) {
+                String ch = gl.substring(i, i + 1);
+                gw[i] = Math.max(1, (int) Math.ceil(g.measureText(ch)));
+                glyphs[i] = alphaOf(ch, g, gw[i], gh, -fm.ascent + 1);
+            }
+            o.write(le(gh));
+            for (int w : gw) o.write(le(w));
+            for (byte[] a : glyphs) o.write(a);
+            // the tips
+            Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
+            tp.setTypeface(condensedBold);
+            tp.setTextSize(H * 0.028f);
+            tp.setLetterSpacing(0.12f);
+            Paint.FontMetrics tfm = tp.getFontMetrics();
+            int th = (int) Math.ceil(tfm.descent - tfm.ascent) + 2;
+            o.write(le(TIPS.length));
+            for (String tip : TIPS) {
+                String s = "TIP  •  " + tip;
+                int tw = Math.min(W, (int) Math.ceil(tp.measureText(s)) + 2);
+                o.write(le(tw)); o.write(le(th));
+                o.write(alphaOf(s, tp, tw, th, -tfm.ascent + 1));
+            }
+            o.close();
+            try (FileOutputStream so = new FileOutputStream(stampFile)) { so.write(stamp.getBytes("UTF-8")); }
+        } catch (Throwable e) {
+            new File(getFilesDir(), "loading.bin").delete();   // the plain loading screen then
+        }
+    }
+
+    static byte[] le(int v) { return new byte[]{(byte) v, (byte) (v >> 8), (byte) (v >> 16), (byte) (v >> 24)}; }
+
+    // the text's coverage, one byte a pixel
+    static byte[] alphaOf(String s, Paint paint, int w, int h, float baseline) {
+        android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        Paint q = new Paint(paint);
+        q.setColor(0xffffffff);
+        q.setTextAlign(Paint.Align.LEFT);
+        c.drawText(s, 0, baseline, q);
+        int[] pix = new int[w * h];
+        b.getPixels(pix, 0, w, 0, 0, w, h);
+        b.recycle();
+        byte[] a = new byte[w * h];
+        for (int i = 0; i < pix.length; i++) a[i] = (byte) (pix[i] >>> 24);
+        return a;
     }
 
     static String readText(File f) {
