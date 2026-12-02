@@ -401,6 +401,7 @@ static const std::vector<std::pair<uint32_t, uint32_t>>& modeList()
 		list.push_back({nw & ~1u, nh & ~1u});
 		for (uint32_t th : {720u, 900u, 1080u}) if (th < nh) list.push_back({((uint32_t)(((uint64_t)nw * th + nh / 2) / nh)) & ~1u, th});   // rounded like the launcher's Options.ini width
 	}
+	if (rt::config.renderW && rt::config.renderH) list.push_back({rt::config.renderW, rt::config.renderH});   // the launcher's render resolution
 	std::sort(list.begin(), list.end(), [](auto& a, auto& b) { return a.second != b.second ? a.second < b.second : a.first < b.first; });
 	list.erase(std::unique(list.begin(), list.end()), list.end());
 	{ std::string t; for (auto& m : list) t += " " + std::to_string(m.first) + "x" + std::to_string(m.second); rt::log("d3d9: display modes (screen %dx%d):%s", w, h, t.c_str()); }

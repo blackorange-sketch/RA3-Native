@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include <deque>
 #include <mutex>
 #include <string>
@@ -515,6 +516,15 @@ static void patchProfileResolutions()
 	int rl = 0, rr = 0;
 	hud::reserves(sw, sh, rl, rr);
 	double wide = (double)(sw - rl - rr) / sh;
+	// render resolution (launcher): that share of the screen height, the screen's aspect (wide screen) or 16:9
+	uint32_t tw = 0, th = 0;
+	if (rt::config.renderScale > 0)
+	{
+		th = ((uint32_t)((int64_t)sh * rt::config.renderScale / 100)) & ~1u;
+		tw = ((uint32_t)(th * (rt::config.wideScreen ? wide : 16.0 / 9.0) + 0.5)) & ~1u;
+		if (th >= 360 && tw >= 640) { rt::config.renderW = tw; rt::config.renderH = th; rt::log("render resolution: %u%% of the screen height: %ux%u", rt::config.renderScale, tw, th); }
+		else tw = th = 0;
+	}
 	std::string root = rt::config.dataRoot + "/users/player/documents/red alert 3/profiles";
 	DIR* d = opendir(root.c_str());
 	if (!d) return;
@@ -544,7 +554,14 @@ static void patchProfileResolutions()
 			pos = eol == std::string::npos ? text.size() : eol + 1;
 			int w = 0, h = 0;
 			char key[16] = {};
-			if (sscanf(line.c_str(), " %15[A-Za-z] = %d %d", key, &w, &h) == 3 && strcasecmp(key, "Resolution") == 0 && w > 0 && h > 0)
+			if (sscanf(line.c_str(), " %15[A-Za-z] = %d %d", key, &w, &h) == 3 && strcasecmp(key, "Resolution") == 0 && w > 0 && h > 0 && tw && ((uint32_t)w != tw || (uint32_t)h != th))
+			{
+				rt::log("render resolution: %s: Resolution %d %d -> %u %u", e->d_name, w, h, tw, th);
+				std::string cr = !line.empty() && line.back() == '\r' ? "\r" : "";
+				line = "Resolution = " + std::to_string(tw) + " " + std::to_string(th) + cr;
+				changed = true;
+			}
+			else if (!tw && sscanf(line.c_str(), " %15[A-Za-z] = %d %d", key, &w, &h) == 3 && strcasecmp(key, "Resolution") == 0 && w > 0 && h > 0)
 			{
 				double a = rt::config.wideScreen ? wide : 16.0 / 9.0;
 				int nw = ((int)(h * a + 0.5)) & ~1;
@@ -573,7 +590,7 @@ void startGame(const std::string& game)
 	pushLine("game: " + game);
 	pushLine("game root: " + rt::config.gameRoot);
 	if (!rt::config.mod.empty()) rt::log("launcher: mod %s", rt::config.mod.c_str());
-	rt::log("launcher: language %s, cutscenes %d, log %d, fast shaders %d, wide screen %d, buttons %d%% / opacity %d%%, drag the map %d, camera rotation %d%%", rt::config.language.c_str(), (int)rt::config.playMovies, (int)!rt::config.logFile.empty(), (int)rt::config.fastShaders, (int)rt::config.wideScreen, rt::config.buttonSize, rt::config.buttonOpacity, (int)rt::config.panInvert, rt::config.rotateSpeed);
+	rt::log("launcher: language %s, cutscenes %d, log %d, fast shaders %d, wide screen %d, buttons %d%% / opacity %d%%, drag the map %d, camera rotation %d%%, render resolution %d%%, upscaler %d", rt::config.language.c_str(), (int)rt::config.playMovies, (int)!rt::config.logFile.empty(), (int)rt::config.fastShaders, (int)rt::config.wideScreen, rt::config.buttonSize, rt::config.buttonOpacity, (int)rt::config.panInvert, rt::config.rotateSpeed, rt::config.renderScale, rt::config.upscaler);
 	patchProfileResolutions();
 	status = "running";
 	started = true;
@@ -703,6 +720,8 @@ void android_main(android_app* app)
 			else if (k == "fps60") rt::config.fps60 = v == "1";
 			else if (k == "perf_overlay") rt::config.perfOverlay = v == "1";
 			else if (k == "fast_shaders") rt::config.fastShaders = v == "1";
+			else if (k == "render_scale") { int s = atoi(v.c_str()); rt::config.renderScale = s >= 25 && s <= 100 ? s : 0; }
+			else if (k == "upscaler") { int u = atoi(v.c_str()); rt::config.upscaler = u >= 0 && u <= 2 ? u : 1; }
 			else if (k == "wide_screen") rt::config.wideScreen = v == "1";
 			else if (k == "button_size") { int pc = atoi(v.c_str()); if (pc >= 50 && pc <= 300) rt::config.buttonSize = pc; }
 			else if (k == "button_opacity") { int pc = atoi(v.c_str()); if (pc >= 10 && pc <= 100) rt::config.buttonOpacity = pc; }

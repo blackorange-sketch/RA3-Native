@@ -19,6 +19,7 @@
 #include "rt.h"
 #include "vkb.h"
 #include "vksh.h"
+#include "upscale.h"
 #include "third_party/vma/vk_mem_alloc.h"
 #include <algorithm>
 #include <unistd.h>
@@ -1528,9 +1529,10 @@ VkPipelineLayout gBlitLayout = VK_NULL_HANDLE;
 std::unordered_map<int, VkPipeline> gBlitPipes;
 VkSampler gBlitSamp[2] = {};   // nearest, linear (clamped)
 void invalidateCmdState() { S.pipe = VK_NULL_HANDLE; S.valid = false; S.constSet = VK_NULL_HANDLE; S.texSet = VK_NULL_HANDLE; S.texMask = 0; S.pushValid = false; }
-VkPipeline blitPipeline(VkFormat fmt)
+// kind: 0 a plain copy, 1 SGSR, 2 FSR EASU, 3 FSR RCAS (upscale.h: their size info in l.zw)
+VkPipeline blitPipeline(VkFormat fmt, int kind = 0)
 {
-	auto it = gBlitPipes.find((int)fmt);
+	auto it = gBlitPipes.find((int)fmt * 4 + kind);
 	if (it != gBlitPipes.end()) return it->second;
 	if (!gBlitLayout)
 	{
@@ -1555,7 +1557,9 @@ VkPipeline blitPipeline(VkFormat fmt)
 		"  gl_Position = vec4(q, 0.0, 1.0); }\n";
 	const char* fs = "#version 450\nlayout(push_constant) uniform P { vec4 r; vec4 l; };\nlayout(set = 0, binding = 0) uniform sampler2D s;\n"
 		"layout(location = 0) in vec2 uv;\nlayout(location = 0) out vec4 o;\nvoid main() { o = textureLod(s, uv, l.x); }\n";
-	VkShaderModule v = module(vs, true, 0x626c697476ull), f = module(fs, false, 0x626c697466ull);
+	std::string upFs;
+	if (kind) upFs = up::vkFs(kind == 1 ? up::sgsrBody() : kind == 2 ? up::easuBody() : up::rcasBody());
+	VkShaderModule v = module(vs, true, 0x626c697476ull), f = kind ? module(upFs, false, 0x7570736300ull + kind) : module(fs, false, 0x626c697466ull);
 	VkPipeline p = VK_NULL_HANDLE;
 	if (v && f)
 	{
@@ -1585,13 +1589,14 @@ VkPipeline blitPipeline(VkFormat fmt)
 		pi.pRasterizationState = &rs; pi.pMultisampleState = &ms; pi.pColorBlendState = &cb; pi.pDynamicState = &dy; pi.layout = gBlitLayout;
 		vkOk(vkCreateGraphicsPipelines(D, gPipeCache, 1, &pi, nullptr, &p), "blit pipeline");
 	}
-	gBlitPipes[(int)fmt] = p;
+	gBlitPipes[(int)fmt * 4 + kind] = p;
 	return p;
 }
 // inside an open pass whose colour format is dstFmt: `uv` (u0, v0, u1, v1, normalised) of src drawn into the viewport
-bool blitInPass(VTex* src, const float uv[4], float lod, bool linear, const VkViewport& vp, const VkRect2D& sc, VkFormat dstFmt, int rot = 0)
+bool blitInPass(VTex* src, const float uv[4], float lod, bool linear, const VkViewport& vp, const VkRect2D& sc, VkFormat dstFmt, int rot = 0, int kind = 0, float i0 = 0.f, float i1 = 0.f)
 {
-	VkPipeline p = blitPipeline(dstFmt);
+	VkPipeline p = blitPipeline(dstFmt, kind);
+	if (!p && kind) { kind = 0; p = blitPipeline(dstFmt); }   // (an upscaler that does not build: plain bilinear)
 	if (!p) return false;
 	VkDescriptorSet set = allocTexSet();
 	if (!set) return false;
@@ -1601,7 +1606,7 @@ bool blitInPass(VTex* src, const float uv[4], float lod, bool linear, const VkVi
 	vkUpdateDescriptorSets(D, 1, &w, 0, nullptr);
 	vkCmdBindPipeline(C, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
 	vkCmdBindDescriptorSets(C, VK_PIPELINE_BIND_POINT_GRAPHICS, gBlitLayout, 0, 1, &set, 0, nullptr);
-	float pc[8] = {uv[0], uv[1], uv[2], uv[3], lod, (float)rot, 0.f, 0.f};
+	float pc[8] = {uv[0], uv[1], uv[2], uv[3], lod, (float)rot, i0, i1};
 	vkCmdPushConstants(C, gBlitLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, pc);
 	vkCmdSetViewport(C, 0, 1, &vp);
 	vkCmdSetScissor(C, 0, 1, &sc);
@@ -1612,7 +1617,7 @@ bool blitInPass(VTex* src, const float uv[4], float lod, bool linear, const VkVi
 }
 // ---- copies avoided by swapping images (see VTex::pendSrc)
 VTex* readOf(VTex* t) { return t && t->pendSrc ? t->pendSrc : t; }   // the image holding its contents
-bool blitTo(VTex* src, uint32_t sLevel, const int32_t* sr, VTex* dst, uint32_t dLevel, uint32_t dLayer, const int32_t* dr, bool linear);
+bool blitTo(VTex* src, uint32_t sLevel, const int32_t* sr, VTex* dst, uint32_t dLevel, uint32_t dLayer, const int32_t* dr, bool linear, int kind = 0, float i0 = 0.f, float i1 = 0.f);
 // the target's contents are needed in its own image: copied back from the texture holding them
 void resolvePending(VTex* t)
 {
@@ -1661,7 +1666,7 @@ bool swapCopy(VTex* s, VTex* d)
 }
 
 // a copy between images (rectangles x0, y0, x1, y1 in pixels of the source level / destination level and layer)
-bool blitTo(VTex* src, uint32_t sLevel, const int32_t* sr, VTex* dst, uint32_t dLevel, uint32_t dLayer, const int32_t* dr, bool linear)
+bool blitTo(VTex* src, uint32_t sLevel, const int32_t* sr, VTex* dst, uint32_t dLevel, uint32_t dLayer, const int32_t* dr, bool linear, int kind, float i0, float i1)
 {
 	if (!src || !dst || src->depth || dst->depth || !dst->rt || src->vtype != VK_IMAGE_VIEW_TYPE_2D || src == dst) return false;   // (dst must be renderable)
 	uint32_t sw = std::max(1u, src->w >> sLevel), sh = std::max(1u, src->h >> sLevel), dw = std::max(1u, dst->w >> dLevel), dh = std::max(1u, dst->h >> dLevel);
@@ -1691,7 +1696,7 @@ bool blitTo(VTex* src, uint32_t sLevel, const int32_t* sr, VTex* dst, uint32_t d
 	pBeginRendering(C, &ri);
 	float uv[4] = {(float)sr[0] / sw, (float)sr[1] / sh, (float)sr[2] / sw, (float)sr[3] / sh};
 	VkViewport vp{(float)dr[0], (float)dr[1], (float)(dr[2] - dr[0]), (float)(dr[3] - dr[1]), 0.f, 1.f};
-	bool ok = blitInPass(src, uv, (float)sLevel, linear, vp, ri.renderArea, dst->fmt);
+	bool ok = blitInPass(src, uv, (float)sLevel, linear, vp, ri.renderArea, dst->fmt, 0, kind, i0, i1);
 	pEndRendering(C);
 	if (timed) vkCmdWriteTimestamp(C, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, F->passQ, F->nPassQ++);
 	dst->content++;
@@ -2885,7 +2890,29 @@ bool present(int sw, int sh)
 			}
 			if (prev) { toLayout(prev, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); blurSrc = prev; }
 		}
+		// the upscaler (upscale.h): SGSR in the screen pass; FSR's EASU first into a picture of the letterbox's size,
+		// its RCAS in the screen pass
+		int upKind = 0;
+		VTex* upSrc = readOf(gBack);
+		{
+			static bool logged = false;
+			int mode = rt::config.upscaler;
+			if (!logged) { logged = true; log("vulkan: upscaler %s (%ux%u -> %dx%d)", up::name(mode), backW, backH, vw, vh); }
+			if (mode == up::kSgsr) upKind = 1;
+			else if (mode == up::kFsr && vw > 0 && vh > 0)
+			{
+				static VTex* easu = nullptr;
+				if (easu && (easu->w != (uint32_t)vw || easu->h != (uint32_t)vh)) { destroyTex(easu); easu = nullptr; }
+				if (!easu) { Fmt f; f.vk = VK_FORMAT_R8G8B8A8_UNORM; easu = createTex((uint32_t)vw, (uint32_t)vh, 1, 1, 1, false, false, f, true, VkComponentMapping{}); }
+				if (easu)
+				{
+					int32_t sr[4] = {0, 0, (int32_t)upSrc->w, (int32_t)upSrc->h}, dr[4] = {0, 0, vw, vh};
+					if (blitTo(upSrc, 0, sr, easu, 0, 0, dr, true, 2, (float)upSrc->w, (float)upSrc->h)) { upSrc = easu; upKind = 3; }
+				}
+			}
+		}
 		toLayout(readOf(gBack), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+		toLayout(upSrc, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 		// one pass on the screen image: cleared black, the back buffer drawn into the letterbox, the blurred bars,
 		// the on-screen buttons
 		barrier(C, img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
@@ -2908,7 +2935,7 @@ bool present(int sw, int sh)
 			const float full[4] = {0.f, 0.f, 1.f, 1.f};
 			VkViewport v{(float)vx, (float)vy, (float)vw, (float)vh, 0.f, 1.f};
 			VkRect2D sc{{std::max(0, vx), std::max(0, vy)}, {(uint32_t)std::min(vw, sw - std::max(0, vx)), (uint32_t)std::min(vh, sh - std::max(0, vy))}};
-			blitInPass(readOf(gBack), full, 0.f, true, rotVp(v), rotRect(sc), fmt, rot);
+			blitInPass(upSrc, full, 0.f, true, rotVp(v), rotRect(sc), fmt, rot, upKind, (float)upSrc->w, (float)upSrc->h);
 		}
 		if (blurSrc)
 		{

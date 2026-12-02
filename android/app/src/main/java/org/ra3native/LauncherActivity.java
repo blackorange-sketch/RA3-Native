@@ -230,6 +230,10 @@ public class LauncherActivity extends Activity {
 
         // GRAPHICS
         pg = tabPages[2]; curReset = resetters.get(2);
+        listRow(pg, "RENDER RESOLUTION", "The game renders at this share of the screen height, the upscaler enlarges it (lower: faster and cooler; GAME SETTING: the resolution in the game's options)",
+                "render_scale", new String[]{"GAME SETTING", "100%", "85%", "75%", "67%", "50%"}, new int[]{0, 100, 85, 75, 67, 50}, 0);
+        listRow(pg, "UPSCALER", "How the picture is enlarged to the screen: SGSR (made for Snapdragon, sharp, cheap), FSR 1 (AMD, two passes), BILINEAR (soft)",
+                "upscaler", new String[]{"BILINEAR", "SGSR", "FSR 1"}, new int[]{0, 1, 2}, 1);
         toggleRow(pg, "WIDE SCREEN", "The game fills the whole screen instead of 16:9 (more of the map, buttons on top)", "wide_screen", false);
         toggleRow(pg, "VULKAN RENDERER", "Experimental: draws with Vulkan instead of OpenGL ES (off: OpenGL ES)", "vulkan", vulkanDefault());
         toggleRow(pg, "FAST SHADERS", "Lower precision in pixel shaders: faster on Mali and weaker GPUs, rare visual glitches", "fast_shaders", false);
@@ -438,6 +442,22 @@ public class LauncherActivity extends Activity {
         s.listener = i -> { prefs.edit().putInt(key, values[i]).apply(); show.run(); };
         show.run();
         curReset.add(() -> { prefs.edit().remove(key).apply(); s.setIndex(indexOf(values, def), true); show.run(); });
+    }
+
+    // a value from a list (stored as a number): arrows, and the full list on its name
+    void listRow(LinearLayout parent, final String name, String hint, final String key, final String[] labels, final int[] values, final int def) {
+        final TextView[] holder = new TextView[1];
+        final java.util.function.IntSupplier cur = () -> {
+            int v = prefs.getInt(key, def), i = 0;
+            for (int k = 0; k < values.length; k++) if (values[k] == v) i = k;
+            return i;
+        };
+        final Runnable show = () -> holder[0].setText(labels[cur.getAsInt()]);
+        holder[0] = chooserRow(parent, name, hint,
+                d -> { int i = (cur.getAsInt() + d + values.length) % values.length; prefs.edit().putInt(key, values[i]).apply(); show.run(); },
+                () -> pickFrom(name, Arrays.asList(labels), cur.getAsInt(), k -> { prefs.edit().putInt(key, values[k]).apply(); show.run(); bump(holder[0]); }));
+        show.run();
+        curReset.add(() -> { prefs.edit().remove(key).apply(); show.run(); });
     }
 
     static int indexOf(int[] values, int v) {
@@ -948,6 +968,8 @@ public class LauncherActivity extends Activity {
         cfg.append("ui_scale=").append(prefs.getInt("ui_scale", 110)).append('\n');
         cfg.append("wide_screen=").append(prefs.getBoolean("wide_screen", false) ? 1 : 0).append('\n');
         cfg.append("renderer=").append(prefs.getBoolean("vulkan", vulkanDefault()) ? "vulkan" : "opengl").append('\n');
+        cfg.append("render_scale=").append(prefs.getInt("render_scale", 0)).append('\n');
+        cfg.append("upscaler=").append(prefs.getInt("upscaler", 1)).append('\n');
         cfg.append("perf_overlay=").append(prefs.getBoolean("perf_overlay", false) ? 1 : 0).append('\n');
         cfg.append("fast_shaders=").append(prefs.getBoolean("fast_shaders", false) ? 1 : 0).append('\n');
         cfg.append("button_size=").append(prefs.getInt("button_size", 100)).append('\n');

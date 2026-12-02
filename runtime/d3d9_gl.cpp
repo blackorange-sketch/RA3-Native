@@ -36,6 +36,7 @@
 #include "gputime.h"
 #include "d3d9_ui.h"
 #include "d3d9_tex.h"
+#include "upscale.h"
 #include "vkb.h"
 #include "d3d9_vk.h"
 namespace rt { extern bool gFps60; uint64_t limiterCpuUs(); }
@@ -73,6 +74,10 @@ bool gFboDirty = true;   // framebuffer bindings/attachments changed outside bin
 bool gTexBindDirty = true;   // a texture was bound outside bindSamplers: its binding cache is stale
 GLuint gVao = 0, gBackFbo = 0, gBackTex = 0, gBackDepth = 0, gDrawFbo = 0, gReadFbo = 0, gUpVbo = 0, gUpIbo = 0;
 GLuint gBlitProg = 0, gRectProg = 0, gBlurProg = 0, gBlurSampler = 0;
+// upscalers (upscale.h): SGSR, FSR EASU (into gUpTex at the letterbox's size), FSR RCAS; their uniforms t, info
+GLuint gUpProg[3] = {}, gUpFbo = 0, gUpTex = 0;
+GLint gUpInfoLoc[3] = {-1, -1, -1}, gUpTexLoc[3] = {-1, -1, -1};
+int gUpW = 0, gUpH = 0;
 static GLint gBlurMapLoc = -1, gBlurTexLoc = -1, gBlurALoc = -1;
 GLint gRectLoc = -1, gRectColLoc = -1;
 GLuint gSamplers[16] = {};
@@ -1101,6 +1106,8 @@ const char* kBlurFs = "#version 300 es\nprecision mediump float;\nin vec2 uv;\nu
 	"void main(){ vec2 q = m.xy + uv * m.zw; vec2 d = 1.0 / vec2(textureSize(t, 5)); vec3 c = vec3(0.0);\n"
 	"for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) c += textureLod(t, q + vec2(float(x), float(y)) * d, 5.0).rgb;\n"
 	"o = vec4(c * (0.55 / 9.0), a); }\n";
+// as kBlitVs without the vertical flip: a pass into a texture that keeps the back buffer's orientation (FSR's EASU)
+const char* kBlitVsKeep = "#version 300 es\nout vec2 uv;\nvoid main(){ vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); uv = p; gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }\n";
 const char* kBlitFs = "#version 300 es\nprecision mediump float;\nin vec2 uv;\nuniform sampler2D t;\nout vec4 o;\nvoid main(){ o = vec4(texture(t, uv).rgb, 1.0); }\n";
 // on-screen buttons: a translucent rectangle (r = x0, y0, x1, y1 in clip space)
 const char* kRectVs = "#version 300 es\nuniform vec4 r;\nvoid main(){ vec2 p = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1)); gl_Position = vec4(mix(r.x, r.z, p.x), mix(r.y, r.w, p.y), 0.0, 1.0); }\n";
@@ -1193,6 +1200,26 @@ bool init()
 		glSamplerParameteri(gBlurSampler, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 		glSamplerParameteri(gBlurSampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 		glSamplerParameteri(gBlurSampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	}
+	{
+		// upscalers; one that does not compile or link leaves the picture bilinear
+		const char* bodies[3] = {up::sgsrBody(), up::easuBody(), up::rcasBody()};
+		const char* names[3] = {"sgsr", "fsr easu", "fsr rcas"};
+		for (int k = 0; k < 3; k++)
+		{
+			GLuint uv = compileStage(GL_VERTEX_SHADER, k == 1 ? kBlitVsKeep : kBlitVs, names[k]), uf = compileStage(GL_FRAGMENT_SHADER, up::glFs(bodies[k]), names[k]);
+			if (!uv || !uf) continue;
+			GLuint pr = glCreateProgram();
+			glAttachShader(pr, uv); glAttachShader(pr, uf);
+			glLinkProgram(pr);
+			GLint ok = 0;
+			glGetProgramiv(pr, GL_LINK_STATUS, &ok);
+			if (!ok) { log("GL: %s upscaler program does not link", names[k]); glDeleteProgram(pr); continue; }
+			gUpProg[k] = pr;
+			gUpInfoLoc[k] = glGetUniformLocation(pr, "info");
+			gUpTexLoc[k] = glGetUniformLocation(pr, "t");
+		}
+		log("GL: upscaler %s (programs: sgsr %d, easu %d, rcas %d)", up::name(rt::config.upscaler), gUpProg[0] != 0, gUpProg[1] != 0, gUpProg[2] != 0);
 	}
 	glGenBuffers(1, &gUpVbo);
 	glGenBuffers(1, &gUpIbo);
@@ -2419,6 +2446,22 @@ static void presentVk()
 	if (gFrameNo == 1 || gFrameNo % 3600 == 0) log("vulkan: frame %u presented, screen %dx%d", gFrameNo, sw, sh);
 	if (gFrameNo % 300 == 0) rt::profDump();
 }
+// the back buffer's place on the screen: as large as the screen's shape allows, kept clear of the button columns
+static void letterbox(int sw, int sh, int& vx, int& vy, int& vw, int& vh)
+{
+	double sa = (double)sw / sh, ba = (double)backW / backH;
+	vw = sw; vh = sh; vx = 0; vy = 0;
+	if (sa > ba) { vw = (int)(sh * ba); vx = (sw - vw) / 2; } else { vh = (int)(sw / ba); vy = (sh - vh) / 2; }
+	// a wide picture must not slide under the button columns: fit it into the screen between them
+	int rl = 0, rr = 0;
+	hud::reserves(sw, sh, rl, rr);
+	if (vx < rl || vx + vw > sw - rr)
+	{
+		int aw = sw - rl - rr;
+		vw = std::min(aw, (int)(sh * ba)); vh = (int)(vw / ba);
+		vx = rl + (aw - vw) / 2; vy = (sh - vh) / 2;
+	}
+}
 static void presentImpl()
 {
 	{ static int n = 0; if (n++ < 5) log("GL: present on tid %d ctx %p", (int)gettid(), (void*)eglGetCurrentContext()); }
@@ -2437,6 +2480,46 @@ static void presentImpl()
 			if (rec::active()) rec::q(inv); else inv();
 		}
 	}
+	bool upFsr = false;
+	if (rt::config.upscaler == up::kFsr && gUpProg[1] && gUpProg[2])
+	{
+		// FSR: EASU into a picture of the letterbox's size first (before the window's framebuffer, which then is not
+		// reloaded on a tiled GPU), RCAS onto the screen below
+		int ex, ey, ew, eh;
+		letterbox(gfx::width(), gfx::height(), ex, ey, ew, eh);
+		if (ew > 0 && eh > 0)
+		{
+			if (!gUpTex || gUpW != ew || gUpH != eh)
+			{
+				if (!gUpTex) { glGenTextures(1, &gUpTex); glGenFramebuffers(1, &gUpFbo); }
+				glBindTexture(GL_TEXTURE_2D, gUpTex); gTexBindDirty = true;
+				glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, ew, eh, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+				glBindFramebuffer(GL_FRAMEBUFFER, gUpFbo);
+				glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gUpTex, 0);
+				gUpW = ew; gUpH = eh;
+			}
+			invalidateGlState();
+			glDisable(GL_SCISSOR_TEST); glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND); glDisable(GL_CULL_FACE); glDisable(GL_STENCIL_TEST);
+			glColorMask(1, 1, 1, 1);
+			glBindFramebuffer(GL_FRAMEBUFFER, gUpFbo);
+			{ auto inv = [] { const GLenum a[] = {GL_COLOR_ATTACHMENT0}; ::glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, a); }; if (rec::active()) rec::q(inv); else inv(); }
+			glViewport(0, 0, ew, eh);
+			glUseProgram(gUpProg[1]);
+			glBindVertexArray(gVao);
+			for (int loc = 0; loc < 16; loc++) glDisableVertexAttribArray(loc);
+			glActiveTexture(GL_TEXTURE0);
+			glBindSampler(0, 0);
+			glBindTexture(GL_TEXTURE_2D, gBackTex); gTexBindDirty = true;
+			glUniform1i(gUpTexLoc[1], 0);
+			glUniform4f(gUpInfoLoc[1], (float)backW, (float)backH, 0.f, 0.f);
+			glDrawArrays(GL_TRIANGLES, 0, 3);
+			upFsr = true;
+		}
+	}
 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
 	{
 		// the window's own depth/stencil is never used: not read in, not written out
@@ -2452,31 +2535,26 @@ static void presentImpl()
 	glClearColor(0.f, 0.f, 0.f, 1.f);
 	glClear(GL_COLOR_BUFFER_BIT);
 	// letterbox the back buffer
-	double sa = (double)sw / sh, ba = (double)backW / backH;
-	int vw = sw, vh = sh, vx = 0, vy = 0;
-	if (sa > ba) { vw = (int)(sh * ba); vx = (sw - vw) / 2; } else { vh = (int)(sw / ba); vy = (sh - vh) / 2; }
-	{
-		// a wide picture must not slide under the button columns: fit it into the screen between them
-		int rl = 0, rr = 0;
-		hud::reserves(sw, sh, rl, rr);
-		if (vx < rl || vx + vw > sw - rr)
-		{
-			int aw = sw - rl - rr;
-			vw = std::min(aw, (int)(sh * ba)); vh = (int)(vw / ba);
-			vx = rl + (aw - vw) / 2; vy = (sh - vh) / 2;
-		}
-	}
+	int vx, vy, vw, vh;
+	letterbox(sw, sh, vx, vy, vw, vh);
 	input::setView(vx, vy, vw, vh, (int)backW, (int)backH);
 	glViewport(vx, vy, vw, vh);
-	glUseProgram(gBlitProg);
 	glBindVertexArray(gVao);
 	for (int loc = 0; loc < 16; loc++) glDisableVertexAttribArray(loc);
 	glActiveTexture(GL_TEXTURE0);
 	glBindSampler(0, 0);
-	glBindTexture(GL_TEXTURE_2D, gBackTex);
-	static GLint blitLoc = glGetUniformLocation(gBlitProg, "t");   // once: a query waits for the render thread
-	glUniform1i(blitLoc, 0);
+	if (upFsr) { glUseProgram(gUpProg[2]); glBindTexture(GL_TEXTURE_2D, gUpTex); glUniform1i(gUpTexLoc[2], 0); glUniform4f(gUpInfoLoc[2], (float)gUpW, (float)gUpH, 0.f, 0.f); }
+	else if (rt::config.upscaler == up::kSgsr && gUpProg[0]) { glUseProgram(gUpProg[0]); glBindTexture(GL_TEXTURE_2D, gBackTex); glUniform1i(gUpTexLoc[0], 0); glUniform4f(gUpInfoLoc[0], (float)backW, (float)backH, 0.f, 0.f); }
+	else
+	{
+		glUseProgram(gBlitProg);
+		glBindTexture(GL_TEXTURE_2D, gBackTex);
+		static GLint blitLoc = glGetUniformLocation(gBlitProg, "t");   // once: a query waits for the render thread
+		glUniform1i(blitLoc, 0);
+	}
 	glDrawArrays(GL_TRIANGLES, 0, 3);
+	if (upFsr) glBindTexture(GL_TEXTURE_2D, gBackTex);   // (the blurred bars below read the back buffer)
+	glUseProgram(gBlitProg);
 	{
 		// Menus are Flash movies laid out for 16:9: on a wider picture the parts parked off the stage (the sliding
 		// submenus, the edges of the backdrop) come into view. Outside a battle, black out everything beyond the
