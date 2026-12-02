@@ -2041,9 +2041,10 @@ bool currentTarget(Target& t)
 		if (t.depth)
 		{
 			if (!t.color) { t.w = t.depth->w; t.h = t.depth->h; t.s = t.depth->ss; }
-			else if (t.depth->ss < t.color->ss) t.depthUp = true;   // (full size: upDepth)
-			else if (t.depth->ss > t.color->ss) t.depth = nullptr;   // (a full-size depth buffer with a scaled target: not used)
-			else { t.w = std::min(t.w, t.depth->w); t.h = std::min(t.h, t.depth->h); }   // the overlap (as OpenGL)
+			// a scaled depth buffer smaller than the target (the full-size back buffer over the interface): used at full size
+			// (upDepth); a small target (512x512) uses the overlap of the scaled one, as before
+			else if (t.depth->ss < t.color->ss && (t.color->w > t.depth->w || t.color->h > t.depth->h)) t.depthUp = true;
+			if (t.depth && !t.depthUp) { t.w = std::min(t.w, t.depth->w); t.h = std::min(t.h, t.depth->h); }   // the overlap (as OpenGL)
 		}
 	}
 	return t.color || t.depth;
