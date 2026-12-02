@@ -119,7 +119,7 @@ The buttons are see-through so the map shows behind them. With *Wide screen* on 
 
 ### Gamepad, mouse and keyboard
 
-A physical mouse and keyboard (USB or Bluetooth) work as on a PC: the cursor, both buttons, middle-button camera turn, the wheel, all hotkeys. A gamepad gets a cursor too; every button and both sticks can be set in the launcher (*Controls* → *Gamepad* → *Set up*: tap a button on the drawn controller and pick what it does, a button pressed on the real gamepad lights up there).
+A physical mouse and keyboard (USB or Bluetooth) work as on a PC: the game's own cursors (animated, changing with what is under them), both buttons, middle-button camera turn, the wheel, all hotkeys. A gamepad gets a cursor too; every button and both sticks can be set in the launcher (*Controls* → *Gamepad* → *Set up*: tap a button on the drawn controller and pick what it does, a button pressed on the real gamepad lights up there).
 
 | Gamepad (default) | Action |
 |---|---|

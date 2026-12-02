@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "fastlock.h"
+#include "cursor.h"
 #include "rt.h"
 #include "steam.h"
 
@@ -888,6 +889,7 @@ static void openFile(CPU* c, const std::string& winPath, uint32_t access, uint32
 	{
 		static int scanned = 0;
 		if (scanned++ < 60) scanBig(fd, hp.substr(hp.rfind('/') + 1));
+		cursor::noteBig(hp);
 	}
 	auto* f = new FileObj{fd, hp, isDir};
 	SET(newHandle(f, KFile));

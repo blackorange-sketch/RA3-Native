@@ -9,6 +9,7 @@
 #include "d3d9_ui.h"
 #include "hud.h"
 #include "input.h"
+#include "cursor.h"
 using namespace rt;
 namespace d3d
 {
@@ -389,24 +390,42 @@ void hudRects(int sw, int sh, std::vector<HudRect>& out)
 			for (int cc = 0; cc < cols; cc++)
 				if (!(r == 2 && cc > 0 && cc < cols - 1) || cc == 3) rect(kx + 2 + pad + cc * cw + 1, ky + 2 + pad + r * rh + 1, (r == 2 && cc == 3 ? cw * 3 : cw) - 2, rh - 2, 0.85f, 0.85f, 0.88f);
 		hud::draw(rect);
-		// the cursor of the mouse / gamepad / touchpad mode: a classic arrow, black outline, white (yellow while a button is held)
+		// the cursor of the mouse / gamepad / touchpad mode: the game's own cursor (data\cursors, animated, changes with what is under
+		// it, as on the PC); before the game sets one, a classic arrow (white, yellow while a button is held)
 		float cx, cy, cs; bool held;
 		if (input::cursor(cx, cy, held, cs))
 		{
-			static const char* const kArrow[] = {
-				"B", "BB", "BWB", "BWWB", "BWWWB", "BWWWWB", "BWWWWWB", "BWWWWWWB", "BWWWWWWWB", "BWWWWWWWWB", "BWWWWWWWWWB",
-				"BWWWWWWBBBBB", "BWWWBWWB", "BWWB BWWB", "BWB  BWWB", "BB    BWWB", "B     BWWB", "       BWWB", "       BWWB", "        BB"};
-			int px = std::max(1, (int)lroundf(cs)), ox = (int)cx, oy = (int)cy;
-			for (int r = 0; r < 20; r++)
+			static std::vector<cursor::Run> runs;
+			int hx, hy, cw, ch;
+			cursor::State st = cursor::current(runs, hx, hy, cw, ch);
+			if (st == cursor::kPicture)
 			{
-				const char* row = kArrow[r];
-				for (int c = 0; row[c];)
+				// scaled by a fraction: edges rounded per rectangle so neighbours meet without gaps
+				auto at = [&](int v, float o) { return (int)lroundf(o + v * cs); };
+				float ox = cx - hx * cs, oy = cy - hy * cs;
+				for (const cursor::Run& r : runs)
 				{
-					char ch = row[c]; int c0 = c;
-					while (row[c] == ch) c++;
-					if (ch == ' ') continue;
-					bool w = ch == 'W';
-					out.push_back(HudRect{ox + c0 * px, oy + r * px, (c - c0) * px, px, w ? 1.f : 0.f, w ? (held ? 0.85f : 1.f) : 0.f, w ? (held ? 0.25f : 1.f) : 0.f, 1.f});
+					int x0 = at(r.x, ox), x1 = at(r.x + r.w, ox), y0 = at(r.y, oy), y1 = at(r.y + r.h, oy);
+					if (x1 > x0 && y1 > y0) out.push_back(HudRect{x0, y0, x1 - x0, y1 - y0, r.r / 255.f, r.g / 255.f, r.b / 255.f, r.a / 255.f});
+				}
+			}
+			else if (st == cursor::kNone)
+			{
+				static const char* const kArrow[] = {
+					"B", "BB", "BWB", "BWWB", "BWWWB", "BWWWWB", "BWWWWWB", "BWWWWWWB", "BWWWWWWWB", "BWWWWWWWWB", "BWWWWWWWWWB",
+					"BWWWWWWBBBBB", "BWWWBWWB", "BWWB BWWB", "BWB  BWWB", "BB    BWWB", "B     BWWB", "       BWWB", "       BWWB", "        BB"};
+				int px = std::max(1, (int)lroundf(cs * 1.35f)), ox = (int)cx, oy = (int)cy;
+				for (int r = 0; r < 20; r++)
+				{
+					const char* row = kArrow[r];
+					for (int c = 0; row[c];)
+					{
+						char chr = row[c]; int c0 = c;
+						while (row[c] == chr) c++;
+						if (chr == ' ') continue;
+						bool w = chr == 'W';
+						out.push_back(HudRect{ox + c0 * px, oy + r * px, (c - c0) * px, px, w ? 1.f : 0.f, w ? (held ? 0.85f : 1.f) : 0.f, w ? (held ? 0.25f : 1.f) : 0.f, 1.f});
+					}
 				}
 			}
 		}

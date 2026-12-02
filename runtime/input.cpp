@@ -698,7 +698,7 @@ bool cursor(float& x, float& y, bool& pressed, float& size)
 	std::lock_guard<std::mutex> g(mu);
 	if (!cursorShown) return false;
 	cursorHome();
-	x = cSX; y = cSY; pressed = lDown || rDown || mDown; size = std::max(1.f, scrH / 400.f);
+	x = cSX; y = cSY; pressed = lDown || rDown || mDown; size = std::max(1.f, scrH / 540.f);   // 2x at 1080 lines (a PC cursor is 32 pixels)
 	return true;
 }
 

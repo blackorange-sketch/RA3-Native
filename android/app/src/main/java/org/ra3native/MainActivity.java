@@ -25,6 +25,7 @@ public class MainActivity extends NativeActivity {
         running = true;
         running113 = this instanceof MainActivity113;
         super.onCreate(b);
+        hidePointer();
         // Wi-Fi drops broadcast/multicast packets unless a multicast lock is held: LAN games find each other by broadcast
         try {
             android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
@@ -34,6 +35,25 @@ public class MainActivity extends NativeActivity {
                 multicastLock.acquire();
             }
         } catch (Exception ignored) {}
+    }
+    // the game draws its own cursor (the game's cursors, like on the PC): no system mouse arrow on top of it. The decor view's
+    // pointer icon applies wherever its children do not set their own.
+    private void hidePointer() {
+        try {
+            android.view.PointerIcon none = android.view.PointerIcon.getSystemIcon(this, android.view.PointerIcon.TYPE_NULL);
+            View d = getWindow().getDecorView();
+            d.setPointerIcon(none);
+            setPointerIconAll(d, none);
+        } catch (Exception ignored) {}
+    }
+    private static void setPointerIconAll(View v, android.view.PointerIcon icon) {
+        v.setPointerIcon(icon);
+        if (v instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) v).getChildCount(); i++) setPointerIconAll(((ViewGroup) v).getChildAt(i), icon);
+    }
+    @Override
+    public void onWindowFocusChanged(boolean has) {
+        super.onWindowFocusChanged(has);
+        if (has) hidePointer();   // (views added later: the keyboard's text field)
     }
     private android.net.wifi.WifiManager.MulticastLock multicastLock;
     private boolean shown;
