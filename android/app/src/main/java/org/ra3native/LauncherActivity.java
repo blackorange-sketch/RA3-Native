@@ -86,6 +86,13 @@ public class LauncherActivity extends Activity {
         if (prefs == null) return;
         refreshGame();
         hideSystemUi();
+        if (backdrop != null) backdrop.setRunning(true);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (backdrop != null) backdrop.setRunning(false);   // no animation behind the game or another app
     }
 
     void hideSystemUi() {
@@ -100,6 +107,17 @@ public class LauncherActivity extends Activity {
     }
 
     // ---------------------------------------------------------------- UI
+    // options in tabs; toggles switch with a tap anywhere on their row, percent values are sliders
+    static final String[] TABS = {"GAME", "CONTROLS", "GRAPHICS", "SYSTEM"};
+    final LinearLayout[] tabPages = new LinearLayout[TABS.length];
+    final TextView[] tabLabels = new TextView[TABS.length];
+    final List<List<Runnable>> resetters = new ArrayList<>();
+    List<Runnable> curReset;   // the tab being built: how to put its options back to their defaults
+    View tabIndicator;
+    LinearLayout tabRow;
+    ScrollView optScroll;
+    int curTab = -1;
+
     void buildUi() {
         FrameLayout root = new FrameLayout(this);
         backdrop = new Backdrop(this);
@@ -120,15 +138,14 @@ public class LauncherActivity extends Activity {
         title.setSingleLine(true);
         title.setShadowLayer(dp(10), 0, dp(2), 0xcc000000);
         left.addView(title);
-        TextView sub = label(BuildConfig.STEAM ? "NATIVE  \u2022  ANDROID  \u2022  STEAM" : "NATIVE  \u2022  ANDROID", 10, YELLOW, true, 0.35f);
+        TextView sub = label(BuildConfig.STEAM ? "NATIVE  •  ANDROID  •  STEAM" : "NATIVE  •  ANDROID", 10, YELLOW, true, 0.35f);
         sub.setPadding(dp(2), dp(2), 0, dp(12));
         left.addView(sub);
 
         playButton = menuButton("PLAY", true);
         playButton.setOnClickListener(v -> play());
-        playButton.setEnabled(false);
-        playButton.setAlpha(0.35f);
         left.addView(playButton, buttonLp());
+        setPlayEnabled(false);
         TextView folder = menuButton("GAME FOLDER", false);
         folder.setOnClickListener(v -> chooseFolder());
         left.addView(folder, buttonLp());
@@ -147,83 +164,83 @@ public class LauncherActivity extends Activity {
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setBackground(new PanelDrawable());
-        panel.setPadding(dp(18), dp(12), dp(18), dp(10));
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(330), -1);
+        panel.setPadding(dp(16), dp(10), dp(16), dp(10));
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(350), -1);
         plp.leftMargin = dp(24);
         row.addView(panel, plp);
 
-        TextView ph = label("OPTIONS", 15, TEXT, true, 0.3f);
-        ph.setPadding(0, 0, 0, dp(4));
-        panel.addView(ph);
+        // tabs, with a red bar sliding under the chosen one
+        tabRow = new LinearLayout(this);
+        tabRow.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < TABS.length; i++) {
+            final int k = i;
+            TextView tl = label(TABS[i], 12, TEXT_DIM, true, 0.15f);
+            tl.setGravity(Gravity.CENTER);
+            tl.setPadding(0, dp(7), 0, dp(7));
+            tl.setBackground(rowBg());
+            tl.setOnClickListener(v -> selectTab(k, true));
+            tabLabels[i] = tl;
+            tabRow.addView(tl, new LinearLayout.LayoutParams(0, -2, 1f));
+        }
+        panel.addView(tabRow, new LinearLayout.LayoutParams(-1, -2));
+        FrameLayout bar = new FrameLayout(this);
         View rule = new View(this);
-        rule.setBackgroundColor(RED);
-        panel.addView(rule, new LinearLayout.LayoutParams(-1, dp(2)));
+        rule.setBackgroundColor(0x66d0161a);
+        bar.addView(rule, new FrameLayout.LayoutParams(-1, dp(1), Gravity.BOTTOM));
+        tabIndicator = new View(this);
+        tabIndicator.setBackgroundColor(RED);
+        bar.addView(tabIndicator, new FrameLayout.LayoutParams(0, dp(3), Gravity.BOTTOM));
+        panel.addView(bar, new LinearLayout.LayoutParams(-1, dp(3)));
+        // the bar follows the tab once the row knows its size (and after a size change)
+        tabRow.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> { if (r - l != or - ol) placeIndicator(false); });
 
-        ScrollView sv = new ScrollView(this);
-        LinearLayout opts = new LinearLayout(this);
-        opts.setOrientation(LinearLayout.VERTICAL);
-        opts.setPadding(0, dp(8), 0, 0);
-        sv.addView(opts);
-        panel.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1f));
+        optScroll = new ScrollView(this);
+        optScroll.setVerticalScrollBarEnabled(false);
+        optScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        FrameLayout pages = new FrameLayout(this);
+        optScroll.addView(pages);
+        panel.addView(optScroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        for (int i = 0; i < TABS.length; i++) {
+            LinearLayout pg = new LinearLayout(this);
+            pg.setOrientation(LinearLayout.VERTICAL);
+            pg.setPadding(0, dp(6), 0, dp(6));
+            pg.setVisibility(View.GONE);
+            pages.addView(pg, new FrameLayout.LayoutParams(-1, -2));
+            tabPages[i] = pg;
+            resetters.add(new ArrayList<>());
+        }
 
-        // language
-        LinearLayout lr = optionRow(opts, "INTERFACE LANGUAGE", "Language files found in the game folder");
-        LinearLayout sel = new LinearLayout(this);
-        sel.setGravity(Gravity.CENTER_VERTICAL);
-        TextView prev = arrow("\u25C0"), next = arrow("\u25B6");
-        langValue = label("", 12, TEXT, true, 0.12f);
-        langValue.setGravity(Gravity.CENTER);
-        langValue.setMinWidth(dp(80));
-        prev.setOnClickListener(v -> stepLanguage(-1));
-        next.setOnClickListener(v -> stepLanguage(1));
-        sel.addView(prev); sel.addView(langValue); sel.addView(next);
-        lr.addView(sel);
-
-        // mod
-        LinearLayout mr = optionRow(opts, "MOD", "Mods in the Mods folder of the game folder (copy them there from Documents/Red Alert 3/Mods)");
-        LinearLayout msel = new LinearLayout(this);
-        msel.setGravity(Gravity.CENTER_VERTICAL);
-        TextView mprev = arrow("\u25C0"), mnext = arrow("\u25B6");
-        modValue = label("", 12, TEXT, true, 0.12f);
-        modValue.setGravity(Gravity.CENTER);
-        modValue.setMinWidth(dp(80));
-        modValue.setMaxWidth(dp(220));
-        modValue.setSingleLine(true);
-        modValue.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        mprev.setOnClickListener(v -> stepMod(-1));
-        mnext.setOnClickListener(v -> stepMod(1));
-        msel.addView(mprev); msel.addView(modValue); msel.addView(mnext);
-        mr.addView(msel);
+        // GAME
+        LinearLayout pg = tabPages[0]; curReset = resetters.get(0);
+        langValue = chooserRow(pg, "INTERFACE LANGUAGE", "Language files found in the game folder (tap the name for the list)", this::stepLanguage, this::pickLanguage);
+        modValue = chooserRow(pg, "MOD", "Mods in the Mods folder of the game folder (copy them there from Documents/Red Alert 3/Mods)", this::stepMod, this::pickMod);
         showMod();
-
-        // HUD size
-        LinearLayout ur = optionRow(opts, "HUD SIZE", "Enlarges the minimap, build menu and other corner panels");
-        LinearLayout usel = new LinearLayout(this);
-        usel.setGravity(Gravity.CENTER_VERTICAL);
-        TextView uprev = arrow("\u25C0"), unext = arrow("\u25B6");
-        uiValue = label("", 12, TEXT, true, 0.12f);
-        uiValue.setGravity(Gravity.CENTER);
-        uiValue.setMinWidth(dp(80));
-        uprev.setOnClickListener(v -> stepUiScale(-1));
-        unext.setOnClickListener(v -> stepUiScale(1));
-        usel.addView(uprev); usel.addView(uiValue); usel.addView(unext);
-        ur.addView(usel);
-        showUiScale();
-
-        stepRow(opts, "BUTTON SIZE", "Size of the on-screen hotkey buttons", "button_size", new int[]{80, 90, 100, 110, 120, 130, 140, 150, 160, 180, 200}, 100);
-        stepRow(opts, "BUTTON OPACITY", "How solid the on-screen buttons are (lower: more of the map shows through)", "button_opacity", new int[]{30, 40, 50, 60, 70, 80, 90, 100}, 100);
-        stepRow(opts, "CAMERA ROTATION", "How fast a two-finger drag turns the camera", "rotate_speed", new int[]{100, 200, 300, 400, 500, 600, 700, 800, 900, 1000}, 300);
-        toggleRow(opts, "DRAG THE MAP", "Swipe moves the map under your finger (off: swipe moves the camera, like the mouse)", "pan_invert", false);
-        toggleRow(opts, "CUTSCENES", "Intro, briefings and campaign videos", "cutscenes", true);
-        toggleRow(opts, "WIDE SCREEN", "The game fills the whole screen instead of 16:9 (more of the map, buttons on top)", "wide_screen", false);
-        toggleRow(opts, "VULKAN RENDERER", "Experimental: draws with Vulkan instead of OpenGL ES (off: OpenGL ES)", "vulkan", vulkanDefault());
-        toggleRow(opts, "PERFORMANCE OVERLAY", "Frame time and GPU time under the FPS counter", "perf_overlay", false);
-        toggleRow(opts, "FAST SHADERS", "Lower precision in pixel shaders: faster on Mali and weaker GPUs, rare visual glitches", "fast_shaders", false);
-        toggleRow(opts, "LOG FILE", "Writes /sdcard/" + (BuildConfig.STEAM ? "ra3_native_steam.log" : "ra3_native.log") + " for bug reports", "log", logDefault());
-
+        toggleRow(pg, "CUTSCENES", "Intro, briefings and campaign videos", "cutscenes", true);
         warnText = label("", 10, YELLOW, false, 0f);
         warnText.setPadding(0, dp(8), 0, 0);
-        opts.addView(warnText);
+        pg.addView(warnText);
+
+        // CONTROLS
+        pg = tabPages[1]; curReset = resetters.get(1);
+        sliderRow(pg, "HUD SIZE", "Enlarges the minimap, build menu and other corner panels", "ui_scale", UI_SCALES, 110);
+        sliderRow(pg, "BUTTON SIZE", "Size of the on-screen hotkey buttons", "button_size", new int[]{80, 90, 100, 110, 120, 130, 140, 150, 160, 180, 200}, 100);
+        sliderRow(pg, "BUTTON OPACITY", "How solid the on-screen buttons are (lower: more of the map shows through)", "button_opacity", new int[]{30, 40, 50, 60, 70, 80, 90, 100}, 100);
+        sliderRow(pg, "CAMERA ROTATION", "How fast a two-finger drag turns the camera", "rotate_speed", new int[]{100, 200, 300, 400, 500, 600, 700, 800, 900, 1000}, 300);
+        toggleRow(pg, "DRAG THE MAP", "Swipe moves the map under your finger (off: swipe moves the camera, like the mouse)", "pan_invert", false);
+
+        // GRAPHICS
+        pg = tabPages[2]; curReset = resetters.get(2);
+        toggleRow(pg, "WIDE SCREEN", "The game fills the whole screen instead of 16:9 (more of the map, buttons on top)", "wide_screen", false);
+        toggleRow(pg, "VULKAN RENDERER", "Experimental: draws with Vulkan instead of OpenGL ES (off: OpenGL ES)", "vulkan", vulkanDefault());
+        toggleRow(pg, "FAST SHADERS", "Lower precision in pixel shaders: faster on Mali and weaker GPUs, rare visual glitches", "fast_shaders", false);
+        toggleRow(pg, "PERFORMANCE OVERLAY", "Frame time, GPU time and GPU clock under the FPS counter", "perf_overlay", false);
+
+        // SYSTEM
+        pg = tabPages[3]; curReset = resetters.get(3);
+        toggleRow(pg, "LOG FILE", "Writes /sdcard/" + (BuildConfig.STEAM ? "ra3_native_steam.log" : "ra3_native.log") + " for bug reports", "log", logDefault());
+
+        for (int i = 0; i < TABS.length; i++) if (!resetters.get(i).isEmpty()) resetButton(tabPages[i], i);
+        curReset = null;
 
         statusText = label("", 10, YELLOW, true, 0.15f);
         FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.LEFT);
@@ -231,10 +248,63 @@ public class LauncherActivity extends Activity {
         root.addView(statusText, slp);
 
         setContentView(root);
+        selectTab(prefs.getInt("tab", 0), false);
+        animateIn(left, panel);
+    }
+
+    // the screen comes together: the title and buttons slide in one after another, the panel from the right
+    void animateIn(LinearLayout left, View panel) {
+        android.view.animation.DecelerateInterpolator di = new android.view.animation.DecelerateInterpolator(2f);
+        for (int i = 0; i < left.getChildCount(); i++) {
+            View c = left.getChildAt(i);
+            c.setAlpha(0f);
+            c.setTranslationX(-dp(40));
+            c.animate().alpha(1f).translationX(0f).setStartDelay(80 + 55L * i).setDuration(420).setInterpolator(di).start();
+        }
+        panel.setAlpha(0f);
+        panel.setTranslationX(dp(70));
+        panel.animate().alpha(1f).translationX(0f).setStartDelay(160).setDuration(520).setInterpolator(di).start();
+    }
+
+    void selectTab(int i, boolean anim) {
+        i = Math.max(0, Math.min(TABS.length - 1, i));
+        int old = curTab;
+        if (old == i) return;
+        curTab = i;
+        prefs.edit().putInt("tab", i).apply();
+        for (int k = 0; k < TABS.length; k++) {
+            tabLabels[k].setTextColor(k == i ? TEXT : TEXT_DIM);
+            tabPages[k].setVisibility(k == i ? View.VISIBLE : View.GONE);
+        }
+        optScroll.scrollTo(0, 0);
+        placeIndicator(anim);
+        if (anim && old >= 0) {
+            LinearLayout pg = tabPages[i];
+            pg.setAlpha(0f);
+            pg.setTranslationX(dp(old < i ? 28 : -28));
+            pg.animate().alpha(1f).translationX(0f).setDuration(230).setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+            tabLabels[i].performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP);
+        }
+    }
+
+    void placeIndicator(boolean anim) {
+        if (curTab < 0 || tabIndicator == null) return;
+        View tl = tabLabels[curTab];
+        if (tl.getWidth() == 0) return;
+        ViewGroup.LayoutParams lp = tabIndicator.getLayoutParams();
+        if (lp.width != tl.getWidth()) { lp.width = tl.getWidth(); tabIndicator.setLayoutParams(lp); }
+        if (anim) tabIndicator.animate().translationX(tl.getLeft()).setDuration(240).setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        else { tabIndicator.animate().cancel(); tabIndicator.setTranslationX(tl.getLeft()); }
     }
 
     void status(final String text, final int color) {
-        runOnUiThread(() -> { statusText.setText(text); statusText.setTextColor(color); });
+        runOnUiThread(() -> {
+            if (!text.equals(statusText.getText().toString())) {
+                statusText.setAlpha(0.2f);
+                statusText.animate().alpha(1f).setDuration(200).start();
+            }
+            statusText.setText(text); statusText.setTextColor(color);
+        });
     }
 
     LinearLayout.LayoutParams buttonLp() {
@@ -257,8 +327,9 @@ public class LauncherActivity extends Activity {
     TextView arrow(String s) {
         TextView t = label(s, 12, YELLOW, true, 0f);
         t.setGravity(Gravity.CENTER);
-        t.setPadding(dp(8), dp(4), dp(8), dp(4));
+        t.setPadding(dp(9), dp(5), dp(9), dp(5));
         t.setBackground(bevel(STEEL_LIGHT, STEEL, STEEL_EDGE, 0xff5a6066, 0xff33373b));
+        pressable(t);
         return t;
     }
 
@@ -269,7 +340,18 @@ public class LauncherActivity extends Activity {
         t.setPadding(dp(18), 0, dp(14), 0);
         t.setBackground(new ButtonDrawable(primary));
         t.setClickable(true);
+        pressable(t);
         return t;
+    }
+
+    // shrinks a little under the finger (the click itself goes on as usual)
+    void pressable(View v) {
+        v.setOnTouchListener((x, e) -> {
+            int a = e.getActionMasked();
+            if (a == android.view.MotionEvent.ACTION_DOWN && x.isEnabled()) x.animate().scaleX(0.96f).scaleY(0.96f).setDuration(70).start();
+            else if (a == android.view.MotionEvent.ACTION_UP || a == android.view.MotionEvent.ACTION_CANCEL) x.animate().scaleX(1f).scaleY(1f).setDuration(160).start();
+            return false;
+        });
     }
 
     StateListDrawable bevel(int top, int bottom, int edge, int topP, int bottomP) {
@@ -283,10 +365,21 @@ public class LauncherActivity extends Activity {
         return d;
     }
 
+    // a faint highlight while pressed (rows and tabs)
+    StateListDrawable rowBg() {
+        StateListDrawable d = new StateListDrawable();
+        GradientDrawable p = new GradientDrawable();
+        p.setColor(0x26ffffff);
+        d.addState(new int[]{android.R.attr.state_pressed}, p);
+        d.addState(new int[]{}, new android.graphics.drawable.ColorDrawable(0));
+        d.setExitFadeDuration(180);
+        return d;
+    }
+
     LinearLayout optionRow(LinearLayout parent, String name, String hint) {
         LinearLayout r = new LinearLayout(this);
         r.setGravity(Gravity.CENTER_VERTICAL);
-        r.setPadding(0, dp(6), 0, dp(6));
+        r.setPadding(dp(4), dp(7), dp(4), dp(7));
         LinearLayout txt = new LinearLayout(this);
         txt.setOrientation(LinearLayout.VERTICAL);
         txt.addView(label(name, 12, TEXT, true, 0.1f));
@@ -296,60 +389,131 @@ public class LauncherActivity extends Activity {
         r.addView(txt, new LinearLayout.LayoutParams(0, -2, 1f));
         parent.addView(r);
         View sep = new View(this);
-        sep.setBackgroundColor(0x33ffffff);
+        sep.setBackgroundColor(0x22ffffff);
         parent.addView(sep, new LinearLayout.LayoutParams(-1, 1));
         return r;
     }
 
-    // an option with a value list and arrows (percent values)
-    void stepRow(LinearLayout parent, String name, String hint, final String key, final int[] values, final int def) {
+    // a value with arrows; the value itself opens the full list
+    TextView chooserRow(LinearLayout parent, String name, String hint, final java.util.function.IntConsumer step, final Runnable pick) {
         LinearLayout r = optionRow(parent, name, hint);
         LinearLayout sel = new LinearLayout(this);
         sel.setGravity(Gravity.CENTER_VERTICAL);
-        TextView prev = arrow("\u25C0"), next = arrow("\u25B6");
-        final TextView value = label("", 12, TEXT, true, 0.12f);
-        value.setGravity(Gravity.CENTER);
-        value.setMinWidth(dp(80));
-        final Runnable show = () -> value.setText(prefs.getInt(key, def) + "%");
-        final java.util.function.IntConsumer step = d -> {
-            int cur = prefs.getInt(key, def), i = 0;
-            for (int k = 0; k < values.length; k++) if (values[k] <= cur) i = k;
-            i = Math.max(0, Math.min(values.length - 1, i + d));
-            prefs.edit().putInt(key, values[i]).apply();
-            show.run();
-        };
-        prev.setOnClickListener(v -> step.accept(-1));
-        next.setOnClickListener(v -> step.accept(1));
-        sel.addView(prev); sel.addView(value); sel.addView(next);
+        TextView prev = arrow("◀"), next = arrow("▶");
+        final TextView v = label("", 12, TEXT, true, 0.12f);
+        v.setGravity(Gravity.CENTER);
+        v.setMinWidth(dp(84));
+        v.setMaxWidth(dp(150));
+        v.setSingleLine(true);
+        v.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        v.setPadding(dp(6), dp(5), dp(6), dp(5));
+        v.setBackground(rowBg());
+        v.setOnClickListener(x -> pick.run());
+        prev.setOnClickListener(x -> { step.accept(-1); bump(v); });
+        next.setOnClickListener(x -> { step.accept(1); bump(v); });
+        sel.addView(prev); sel.addView(v); sel.addView(next);
         r.addView(sel);
-        show.run();
+        return v;
     }
 
-    void toggleRow(LinearLayout parent, String name, String hint, final String key, boolean def) {
+    void bump(View v) {
+        v.animate().cancel();
+        v.setScaleX(0.86f); v.setScaleY(0.86f); v.setAlpha(0.4f);
+        v.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(180).start();
+        v.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP);
+    }
+
+    // a percent value: drag the slider (or tap a point on it)
+    void sliderRow(LinearLayout parent, String name, String hint, final String key, final int[] values, final int def) {
         LinearLayout r = optionRow(parent, name, hint);
-        final TextView sw = label("", 11, TEXT, true, 0.15f);
-        sw.setGravity(Gravity.CENTER);
-        sw.setMinWidth(dp(54));
-        sw.setPadding(dp(6), dp(5), dp(6), dp(5));
-        final Runnable paint = () -> {
-            boolean on = prefs.getBoolean(key, def);
-            sw.setText(on ? "ON" : "OFF");
-            sw.setTextColor(on ? TEXT : TEXT_DIM);
-            sw.setBackground(on ? bevel(RED, RED_DARK, 0xffff6a5e, 0xffff4a3e, RED) : bevel(STEEL_LIGHT, STEEL, STEEL_EDGE, 0xff5a6066, 0xff33373b));
-        };
-        paint.run();
-        sw.setOnClickListener(v -> {
-            prefs.edit().putBoolean(key, !prefs.getBoolean(key, def)).apply();
-            paint.run();
+        final TextView value = label("", 13, YELLOW, true, 0.1f);
+        value.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        value.setMinWidth(dp(52));
+        r.addView(value);
+        final StepSlider s = new StepSlider(this, values, indexOf(values, prefs.getInt(key, def)));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(32));
+        lp.bottomMargin = dp(2);
+        parent.addView(s, parent.indexOfChild(r) + 1, lp);
+        final Runnable show = () -> value.setText(prefs.getInt(key, def) + "%");
+        s.listener = i -> { prefs.edit().putInt(key, values[i]).apply(); show.run(); };
+        show.run();
+        curReset.add(() -> { prefs.edit().remove(key).apply(); s.setIndex(indexOf(values, def), true); show.run(); });
+    }
+
+    static int indexOf(int[] values, int v) {
+        int i = 0;
+        for (int k = 0; k < values.length; k++) if (values[k] <= v) i = k;
+        return i;
+    }
+
+    void toggleRow(LinearLayout parent, String name, String hint, final String key, final boolean def) {
+        LinearLayout r = optionRow(parent, name, hint);
+        final SwitchView sw = new SwitchView(this, prefs.getBoolean(key, def));
+        r.addView(sw, new LinearLayout.LayoutParams(dp(54), dp(26)));
+        r.setClickable(true);
+        r.setBackground(rowBg());
+        r.setOnClickListener(v -> {
+            boolean on = !prefs.getBoolean(key, def);
+            prefs.edit().putBoolean(key, on).apply();
+            sw.set(on, true);
+            v.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP);
         });
-        r.addView(sw);
+        curReset.add(() -> { prefs.edit().remove(key).apply(); sw.set(prefs.getBoolean(key, def), true); });
+    }
+
+    void resetButton(LinearLayout page, final int tab) {
+        TextView b = label("RESET TO DEFAULTS", 10, TEXT_DIM, true, 0.15f);
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(dp(12), dp(7), dp(12), dp(7));
+        b.setBackground(bevel(0xff24272b, 0xff1a1c1f, 0xff3d4247, 0xff3a3f45, 0xff24272b));
+        pressable(b);
+        b.setOnClickListener(v -> {
+            for (Runnable rr : resetters.get(tab)) rr.run();
+            status(TABS[tab] + " OPTIONS RESET", YELLOW);
+            v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.gravity = Gravity.END;
+        lp.topMargin = dp(12);
+        page.addView(b, lp);
+    }
+
+    // a list to pick from, in the launcher's dark style
+    void pickFrom(String title, final List<String> items, int checked, final java.util.function.IntConsumer onPick) {
+        if (items.isEmpty()) return;
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(title)
+                .setSingleChoiceItems(items.toArray(new String[0]), checked, (dlg, which) -> { dlg.dismiss(); onPick.accept(which); })
+                .setNegativeButton("CANCEL", null)
+                .show();
+    }
+
+    void pickLanguage() {
+        List<String> names = new ArrayList<>();
+        for (String l : languages) names.add(l.toUpperCase(Locale.ROOT).replace('_', ' '));
+        pickFrom("INTERFACE LANGUAGE", names, languages.indexOf(prefs.getString("language", "")), i -> {
+            prefs.edit().putString("language", languages.get(i)).apply();
+            showLanguage();
+            bump(langValue);
+            if (!gamePath.isEmpty()) checkFiles();
+        });
+    }
+
+    void pickMod() {
+        List<String> names = new ArrayList<>();
+        for (String m : mods) names.add(modLabel(m));
+        pickFrom("MOD", names, mods.indexOf(prefs.getString("mod", "")), i -> {
+            prefs.edit().putString("mod", mods.get(i)).apply();
+            showMod();
+            bump(modValue);
+        });
     }
 
     // ---------------------------------------------------------------- game folder and languages
     void refreshGame() {
         if (!hasStorage()) {
             gameText.setText("STORAGE ACCESS NEEDED  \u2022  tap PLAY to grant it");
-            playButton.setEnabled(true); playButton.setAlpha(1f);
+            setPlayEnabled(true);
             playButton.setOnClickListener(v -> requestStorage());
             gameText.setTextColor(YELLOW);
             languages = new ArrayList<>(Collections.singletonList(prefs.getString("language", "russian")));
@@ -475,10 +639,13 @@ public class LauncherActivity extends Activity {
 
     void showMod() {
         if (modValue == null) return;
-        String m = prefs.getString("mod", "");
-        if (m.isEmpty()) { modValue.setText(mods.size() > 1 ? "NONE" : "NONE FOUND"); return; }
+        modValue.setText(modLabel(prefs.getString("mod", "")));
+    }
+
+    String modLabel(String m) {
+        if (m.isEmpty()) return mods.size() > 1 ? "NONE" : "NONE FOUND";
         String f = m.substring(m.indexOf('/') + 1);
-        modValue.setText(f.substring(0, f.length() - ".skudef".length()).replace('_', ' ').toUpperCase(Locale.ROOT));
+        return f.substring(0, f.length() - ".skudef".length()).replace('_', ' ').toUpperCase(Locale.ROOT);
     }
 
     // the log is on by default in test builds (nightly) and off in releases (it costs CPU time and storage)
@@ -487,17 +654,6 @@ public class LauncherActivity extends Activity {
     static boolean logDefault() { return !Character.isDigit(BuildConfig.VERSION_NAME.isEmpty() ? 'x' : BuildConfig.VERSION_NAME.charAt(0)); }
 
     static final int[] UI_SCALES = {100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200};
-    TextView uiValue;
-
-    void stepUiScale(int d) {
-        int cur = prefs.getInt("ui_scale", 110), i = 0;
-        for (int k = 0; k < UI_SCALES.length; k++) if (UI_SCALES[k] <= cur) i = k;
-        i = Math.max(0, Math.min(UI_SCALES.length - 1, i + d));
-        prefs.edit().putInt("ui_scale", UI_SCALES[i]).apply();
-        showUiScale();
-    }
-
-    void showUiScale() { uiValue.setText(prefs.getInt("ui_scale", 110) + "%"); }
 
     void stepLanguage(int d) {
         if (languages.isEmpty()) return;
@@ -644,9 +800,11 @@ public class LauncherActivity extends Activity {
     }
 
     // ---------------------------------------------------------------- launch
+    // (the look of a disabled PLAY is drawn by the button, so the view's alpha stays free for the entrance animation)
     void setPlayEnabled(boolean on) {
         playButton.setEnabled(on);
-        playButton.setAlpha(on ? 1f : 0.35f);
+        playButton.setTextColor(on ? TEXT : 0xff8a6a6a);
+        ((ButtonDrawable) playButton.getBackground()).setReady(on);
     }
 
     void play() {
@@ -814,25 +972,107 @@ public class LauncherActivity extends Activity {
     }
 
     // ---------------------------------------------------------------- drawing
-    // dark battlefield backdrop: red glow, scan lines, hazard stripes along the bottom edge
+    // Animated battlefield backdrop: drifting smoke, two searchlights sweeping the night sky, embers rising, slowly
+    // scrolling scan lines; hazard stripes along the bottom edge double as the progress bar. About 30 frames a
+    // second while the launcher is in front, nothing while it is not.
     class Backdrop extends View {
         final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint scan = new Paint(), beam = new Paint(Paint.ANTI_ALIAS_FLAG), ember = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint[] smoke = new Paint[6];
+        final float[] smokeX = new float[6], smokeY = new float[6], smokeR = new float[6], smokeS = new float[6], smokePh = new float[6];
+        static final int EMBERS = 46;
+        final float[] ex = new float[EMBERS], ey = new float[EMBERS], evx = new float[EMBERS], evy = new float[EMBERS], elife = new float[EMBERS], emax = new float[EMBERS], esz = new float[EMBERS];
+        final java.util.Random rnd = new java.util.Random(3);
+        final android.graphics.Matrix scanM = new android.graphics.Matrix();
+        Shader base, vignette, glow;
+        Path beamPath;
         float target = 0f, shown = 0f;
-        boolean indeterminate;
+        boolean indeterminate, running = true;
+        long t0 = System.currentTimeMillis(), last;
+
         Backdrop(Context c) { super(c); }
         void setProgress(float v) { target = v; if (v < shown) shown = v; invalidate(); }
         void setIndeterminate(boolean on) { indeterminate = on; invalidate(); }
+        void setRunning(boolean on) { running = on; last = 0; if (on) invalidate(); }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int ow, int oh) {
+            base = new LinearGradient(0, 0, 0, h, 0xff0d0e11, 0xff040404, Shader.TileMode.CLAMP);
+            glow = new RadialGradient(w * 0.3f, h * 0.38f, Math.max(w, h) * 0.62f, 0x70a00d10, 0x00000000, Shader.TileMode.CLAMP);
+            vignette = new RadialGradient(w * 0.5f, h * 0.5f, Math.max(w, h) * 0.72f, new int[]{0x00000000, 0x00000000, 0xb0000000}, new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP);
+            // scan lines: one bright row in three
+            int step = Math.max(2, dp(3));
+            android.graphics.Bitmap sb = android.graphics.Bitmap.createBitmap(1, step, android.graphics.Bitmap.Config.ARGB_8888);
+            sb.setPixel(0, 0, 0x10ffffff);
+            scan.setShader(new android.graphics.BitmapShader(sb, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT));
+            // smoke: large soft clouds, dark red and grey
+            int[] cols = {0x2a5a0b0d, 0x22303338, 0x20701013, 0x1c2a2c30, 0x24480a0c, 0x1a3a3d42};
+            for (int i = 0; i < smoke.length; i++) {
+                smokeR[i] = Math.max(w, h) * (0.22f + 0.1f * rnd.nextFloat());
+                smokeX[i] = w * (0.1f + 0.8f * rnd.nextFloat());
+                smokeY[i] = h * (0.25f + 0.6f * rnd.nextFloat());
+                smokeS[i] = 0.00006f + 0.00008f * rnd.nextFloat();
+                smokePh[i] = rnd.nextFloat() * 6.28f;
+                smoke[i] = new Paint(Paint.ANTI_ALIAS_FLAG);
+                smoke[i].setShader(new RadialGradient(0, 0, smokeR[i], cols[i], 0x00000000, Shader.TileMode.CLAMP));
+            }
+            // a searchlight beam pointing up from its foot, fading out with distance
+            float len = h * 1.25f, half = h * 0.16f;
+            beamPath = new Path();
+            beamPath.moveTo(-dp(6), 0); beamPath.lineTo(dp(6), 0); beamPath.lineTo(half, -len); beamPath.lineTo(-half, -len); beamPath.close();
+            beam.setShader(new LinearGradient(0, 0, 0, -len, 0x2cfff1d6, 0x00fff1d6, Shader.TileMode.CLAMP));
+            for (int i = 0; i < EMBERS; i++) spawnEmber(i, w, h, true);
+        }
+
+        void spawnEmber(int i, int w, int h, boolean anywhere) {
+            ex[i] = rnd.nextFloat() * w;
+            ey[i] = anywhere ? rnd.nextFloat() * h : h + dp(4);
+            evx[i] = (rnd.nextFloat() - 0.5f) * dp(14);
+            evy[i] = -(dp(16) + rnd.nextFloat() * dp(36));
+            emax[i] = 3f + rnd.nextFloat() * 5f;
+            elife[i] = anywhere ? rnd.nextFloat() * emax[i] : 0f;
+            esz[i] = dp(1) + rnd.nextFloat() * dp(1.8f);
+        }
 
         @Override
         protected void onDraw(Canvas c) {
             int w = getWidth(), h = getHeight();
-            p.setShader(new LinearGradient(0, 0, 0, h, 0xff0c0d0f, 0xff050505, Shader.TileMode.CLAMP));
-            c.drawRect(0, 0, w, h, p);
-            p.setShader(new RadialGradient(w * 0.28f, h * 0.35f, Math.max(w, h) * 0.6f, 0x66a00d10, 0x00000000, Shader.TileMode.CLAMP));
-            c.drawRect(0, 0, w, h, p);
+            if (base == null) return;
+            long now = System.currentTimeMillis(), t = now - t0;
+            float dt = last == 0 ? 0f : Math.min(0.1f, (now - last) / 1000f);
+            last = now;
+
+            p.setShader(base); c.drawRect(0, 0, w, h, p);
+            p.setShader(glow); c.drawRect(0, 0, w, h, p);
             p.setShader(null);
-            p.setColor(0x0cffffff);
-            for (int y = 0; y < h; y += dp(3)) c.drawRect(0, y, w, y + 1, p);
+            // smoke drifting in slow loops
+            for (int i = 0; i < smoke.length; i++) {
+                float a = t * smokeS[i] + smokePh[i];
+                float x = smokeX[i] + (float) Math.sin(a) * w * 0.08f, y = smokeY[i] + (float) Math.cos(a * 0.7f) * h * 0.06f;
+                c.save(); c.translate(x, y); c.drawCircle(0, 0, smokeR[i], smoke[i]); c.restore();
+            }
+            // searchlights from below the horizon, sweeping out of step
+            float s1 = (float) Math.sin(t * 0.00042) * 24f - 12f, s2 = (float) Math.sin(t * 0.00031 + 2.1) * 22f + 14f;
+            c.save(); c.translate(w * 0.18f, h + dp(10)); c.rotate(s1); c.drawPath(beamPath, beam); c.restore();
+            c.save(); c.translate(w * 0.62f, h + dp(10)); c.rotate(s2); c.drawPath(beamPath, beam); c.restore();
+            // embers rising and swaying, fading at the end of their life
+            for (int i = 0; i < EMBERS; i++) {
+                elife[i] += dt;
+                if (elife[i] >= emax[i] || ey[i] < -dp(10)) { spawnEmber(i, w, h, false); continue; }
+                ex[i] += (evx[i] + (float) Math.sin((t * 0.002) + i) * dp(6)) * dt;
+                ey[i] += evy[i] * dt;
+                float k = elife[i] / emax[i], fade = k < 0.15f ? k / 0.15f : 1f - (k - 0.15f) / 0.85f;
+                int al = (int) (220 * Math.max(0f, fade));
+                ember.setColor((al << 24) | (i % 3 == 0 ? 0xffd27a : 0xff8a2a));
+                c.drawCircle(ex[i], ey[i], esz[i], ember);
+            }
+            // scan lines creeping down
+            scanM.setTranslate(0, (t / 60f) % Math.max(2, dp(3)));
+            scan.getShader().setLocalMatrix(scanM);
+            c.drawRect(0, 0, w, h, scan);
+            p.setShader(vignette); c.drawRect(0, 0, w, h, p);
+            p.setShader(null);
+
             // red bar + hazard stripes at the bottom
             int bh = dp(8);
             p.setColor(RED_DARK);
@@ -840,7 +1080,6 @@ public class LauncherActivity extends Activity {
             p.setColor(0xff111111);
             c.drawRect(0, h - bh, w, h, p);
             // hazard stripes double as the progress bar: dim track, bright filled part (or a moving block while searching)
-            long t = System.currentTimeMillis();
             float off = indeterminate ? (t / 12f) % (bh * 2) : 0f;
             float fillFrom = 0, fillTo = w * Math.max(0f, Math.min(1f, shown));
             if (indeterminate) { float span = w * 0.25f, pos = (t / 4f) % (w + span); fillFrom = pos - span; fillTo = pos; }
@@ -852,11 +1091,13 @@ public class LauncherActivity extends Activity {
                 p.setColor(lit ? YELLOW : 0x40ffc21a);
                 c.drawPath(s, p);
             }
-            if (!indeterminate && shown < target) { shown = Math.min(target, shown + 0.04f); postInvalidateOnAnimation(); }
-            if (indeterminate) postInvalidateOnAnimation();
+            if (!indeterminate && shown < target) shown = Math.min(target, shown + 0.04f);
             // thin top rule
             p.setColor(0x55d0161a);
             c.drawRect(0, dp(6), w, dp(7), p);
+
+            if (running) postInvalidateDelayed(33);
+            else if (indeterminate || shown < target) postInvalidateOnAnimation();
         }
     }
 
@@ -872,7 +1113,7 @@ public class LauncherActivity extends Activity {
             path.moveTo(b.left + cut, b.top); path.lineTo(b.right, b.top); path.lineTo(b.right, b.bottom - cut);
             path.lineTo(b.right - cut, b.bottom); path.lineTo(b.left, b.bottom); path.lineTo(b.left, b.top + cut); path.close();
             p.setStyle(Paint.Style.FILL);
-            p.setShader(new LinearGradient(0, b.top, 0, b.bottom, 0xe0202327, 0xe0121416, Shader.TileMode.CLAMP));
+            p.setShader(new LinearGradient(0, b.top, 0, b.bottom, 0xe6202327, 0xe6101214, Shader.TileMode.CLAMP));
             c.drawPath(path, p);
             p.setShader(null);
             p.setStyle(Paint.Style.STROKE);
@@ -885,6 +1126,11 @@ public class LauncherActivity extends Activity {
             notch.moveTo(b.left, b.top + cut); notch.lineTo(b.left + cut, b.top); notch.lineTo(b.left + cut + dp(6), b.top);
             notch.lineTo(b.left, b.top + cut + dp(6)); notch.close();
             c.drawPath(notch, p);
+            // rivets in the corners
+            p.setColor(0xff5a6066);
+            float rr = dp(1.6f), in = dp(7);
+            c.drawCircle(b.right - in, b.top + in, rr, p);
+            c.drawCircle(b.left + in, b.bottom - in, rr, p);
         }
 
         @Override public void setAlpha(int a) {}
@@ -892,12 +1138,31 @@ public class LauncherActivity extends Activity {
         @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
     }
 
-    // slanted menu button; brighter while pressed
+    // slanted menu button; brighter while pressed; the primary one (PLAY) breathes and a shine runs across it when ready
     class ButtonDrawable extends android.graphics.drawable.Drawable {
         final boolean primary;
-        boolean pressed;
+        boolean pressed, disabled;
+        float pulse, shine = -1f;
+        android.animation.ValueAnimator anim;
         final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         ButtonDrawable(boolean primary) { this.primary = primary; }
+
+        void setReady(boolean on) {
+            disabled = !on;
+            if (on && primary && anim == null) {
+                anim = android.animation.ValueAnimator.ofFloat(0f, 1f);
+                anim.setDuration(2600);
+                anim.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+                anim.addUpdateListener(a -> {
+                    float f = (float) a.getAnimatedValue();
+                    pulse = 0.5f - 0.5f * (float) Math.cos(f * Math.PI * 2);
+                    shine = f < 0.45f ? f / 0.45f : -1f;
+                    invalidateSelf();
+                });
+                anim.start();
+            } else if (!on && anim != null) { anim.cancel(); anim = null; pulse = 0f; shine = -1f; }
+            invalidateSelf();
+        }
 
         @Override public boolean isStateful() { return true; }
 
@@ -917,25 +1182,200 @@ public class LauncherActivity extends Activity {
             path.moveTo(b.left, b.top); path.lineTo(b.right - sl, b.top); path.lineTo(b.right, b.top + (b.height() / 2f));
             path.lineTo(b.right - sl, b.bottom); path.lineTo(b.left, b.bottom); path.close();
             int top, bot, edge;
-            if (primary) { top = pressed ? 0xffff4a3e : RED; bot = pressed ? RED : RED_DARK; edge = 0xffff7a6e; }
+            if (primary && disabled) { top = 0xff4a1416; bot = 0xff2a0c0d; edge = 0xff5a2a2a; }
+            else if (primary) { top = pressed ? 0xffff4a3e : RED; bot = pressed ? RED : RED_DARK; edge = blend(0xffff7a6e, 0xffffe08a, pulse); }
             else { top = pressed ? 0xff5e646a : STEEL_LIGHT; bot = pressed ? STEEL_LIGHT : STEEL; edge = pressed ? RED_GLOW : STEEL_EDGE; }
             p.setStyle(Paint.Style.FILL);
             p.setShader(new LinearGradient(0, b.top, 0, b.bottom, top, bot, Shader.TileMode.CLAMP));
             c.drawPath(path, p);
             p.setShader(null);
+            if (shine >= 0f) {
+                // a bright band sweeping left to right
+                float x = b.left - b.height() + (b.width() + b.height() * 2) * shine;
+                c.save(); c.clipPath(path);
+                p.setShader(new LinearGradient(x - b.height(), 0, x + b.height(), 0, new int[]{0x00ffffff, 0x50ffffff, 0x00ffffff}, null, Shader.TileMode.CLAMP));
+                c.drawRect(b, p);
+                p.setShader(null);
+                c.restore();
+            }
             p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(dp(1.5f));
+            p.setStrokeWidth(dp(1.5f) + (primary ? dp(1f) * pulse : 0f));
             p.setColor(edge);
             c.drawPath(path, p);
             // accent bar on the left
             p.setStyle(Paint.Style.FILL);
-            p.setColor(primary ? YELLOW : RED);
+            p.setColor(primary ? (disabled ? 0xff6a5a20 : YELLOW) : RED);
             c.drawRect(b.left, b.top, b.left + dp(5), b.bottom, p);
         }
 
         @Override public void setAlpha(int a) {}
         @Override public void setColorFilter(android.graphics.ColorFilter f) {}
         @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
+    }
+
+    static int blend(int a, int b, float k) {
+        k = Math.max(0f, Math.min(1f, k));
+        int ar = (a >> 16) & 255, ag = (a >> 8) & 255, ab = a & 255, aa = (a >>> 24);
+        int br = (b >> 16) & 255, bg = (b >> 8) & 255, bb = b & 255, ba = (b >>> 24);
+        return ((int) (aa + (ba - aa) * k) << 24) | ((int) (ar + (br - ar) * k) << 16) | ((int) (ag + (bg - ag) * k) << 8) | (int) (ab + (bb - ab) * k);
+    }
+
+    // on/off switch: a steel track that turns red, with a knob sliding across
+    class SwitchView extends View {
+        boolean on;
+        float pos;
+        android.animation.ValueAnimator anim;
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final android.graphics.RectF r = new android.graphics.RectF();
+
+        SwitchView(Context c, boolean on) { super(c); this.on = on; pos = on ? 1f : 0f; }
+
+        void set(boolean v, boolean animate) {
+            on = v;
+            if (anim != null) anim.cancel();
+            if (!animate) { pos = v ? 1f : 0f; invalidate(); return; }
+            anim = android.animation.ValueAnimator.ofFloat(pos, v ? 1f : 0f);
+            anim.setDuration(170);
+            anim.setInterpolator(new android.view.animation.DecelerateInterpolator());
+            anim.addUpdateListener(a -> { pos = (float) a.getAnimatedValue(); invalidate(); });
+            anim.start();
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            float w = getWidth(), h = getHeight(), in = dp(1);
+            r.set(in, in + dp(2), w - in, h - in - dp(2));
+            float rad = dp(3);
+            p.setStyle(Paint.Style.FILL);
+            p.setShader(new LinearGradient(0, r.top, 0, r.bottom, blend(STEEL, RED, pos), blend(0xff1c1e21, RED_DARK, pos), Shader.TileMode.CLAMP));
+            c.drawRoundRect(r, rad, rad, p);
+            p.setShader(null);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(dp(1));
+            p.setColor(blend(STEEL_EDGE, 0xffff6a5e, pos));
+            c.drawRoundRect(r, rad, rad, p);
+            // ON / OFF letters on the free side
+            p.setStyle(Paint.Style.FILL);
+            p.setTypeface(condensedBold);
+            p.setTextSize(dp(9));
+            p.setTextAlign(Paint.Align.CENTER);
+            float kw = h - dp(2);
+            float kx = r.left + (r.width() - kw) * pos;
+            p.setColor(blend(0x00ffffff, TEXT, pos));
+            c.drawText("ON", r.left + (r.width() - kw) / 2f, h / 2f + dp(3), p);
+            p.setColor(blend(TEXT_DIM, 0x00ffffff, pos));
+            c.drawText("OFF", r.right - (r.width() - kw) / 2f, h / 2f + dp(3), p);
+            // the knob
+            r.set(kx + dp(1), dp(1), kx + kw - dp(1), h - dp(1));
+            p.setShader(new LinearGradient(0, r.top, 0, r.bottom, 0xffd9dcdf, 0xff8d939a, Shader.TileMode.CLAMP));
+            c.drawRoundRect(r, rad, rad, p);
+            p.setShader(null);
+            p.setColor(blend(0xff3a3f45, YELLOW, pos));
+            c.drawRect(r.centerX() - dp(1), r.top + dp(5), r.centerX() + dp(1), r.bottom - dp(5), p);
+        }
+    }
+
+    interface IntListener { void on(int i); }
+
+    // a row of steps: drag along it (or tap a point); snaps to the values, ticks under the finger
+    class StepSlider extends View {
+        final int[] values;
+        int index;
+        float shown, downX, downY;
+        boolean dragging;
+        IntListener listener;
+        android.animation.ValueAnimator anim;
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final int slop;
+
+        StepSlider(Context c, int[] values, int index) {
+            super(c);
+            this.values = values; this.index = index; shown = index;
+            slop = android.view.ViewConfiguration.get(c).getScaledTouchSlop();
+        }
+
+        float xOf(float i) { float l = dp(14), r = getWidth() - dp(14); return values.length < 2 ? l : l + (r - l) * i / (values.length - 1); }
+        int nearest(float x) {
+            float l = dp(14), r = getWidth() - dp(14);
+            int i = Math.round((x - l) / Math.max(1f, r - l) * (values.length - 1));
+            return Math.max(0, Math.min(values.length - 1, i));
+        }
+
+        void setIndex(int i, boolean animate) {
+            index = i;
+            if (anim != null) anim.cancel();
+            if (!animate) { shown = i; invalidate(); return; }
+            anim = android.animation.ValueAnimator.ofFloat(shown, i);
+            anim.setDuration(140);
+            anim.setInterpolator(new android.view.animation.DecelerateInterpolator());
+            anim.addUpdateListener(a -> { shown = (float) a.getAnimatedValue(); invalidate(); });
+            anim.start();
+        }
+
+        void moveTo(float x) {
+            int i = nearest(x);
+            if (i == index) return;
+            setIndex(i, true);
+            performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+            if (listener != null) listener.on(i);
+        }
+
+        @Override
+        public boolean onTouchEvent(android.view.MotionEvent e) {
+            switch (e.getActionMasked()) {
+                case android.view.MotionEvent.ACTION_DOWN:
+                    downX = e.getX(); downY = e.getY(); dragging = false;
+                    return true;
+                case android.view.MotionEvent.ACTION_MOVE:
+                    if (!dragging && Math.abs(e.getX() - downX) > slop && Math.abs(e.getX() - downX) > Math.abs(e.getY() - downY)) {
+                        dragging = true;
+                        getParent().requestDisallowInterceptTouchEvent(true);   // the panel does not scroll away under the drag
+                        invalidate();
+                    }
+                    if (dragging) moveTo(e.getX());
+                    return true;
+                case android.view.MotionEvent.ACTION_UP:
+                    if (!dragging) moveTo(e.getX());   // a tap: straight to that point
+                    dragging = false;
+                    getParent().requestDisallowInterceptTouchEvent(false);
+                    invalidate();
+                    return true;
+                case android.view.MotionEvent.ACTION_CANCEL:
+                    dragging = false;
+                    invalidate();
+                    return true;
+            }
+            return super.onTouchEvent(e);
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            float cy = getHeight() / 2f, x0 = xOf(0), x1 = xOf(values.length - 1), xs = xOf(shown);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xff2a2d31);
+            c.drawRect(x0, cy - dp(2), x1, cy + dp(2), p);
+            p.setColor(0xff4a4f55);
+            c.drawRect(x0, cy - dp(2), x1, cy - dp(1), p);
+            p.setShader(new LinearGradient(x0, 0, Math.max(x0 + 1, xs), 0, RED_DARK, RED, Shader.TileMode.CLAMP));
+            c.drawRect(x0, cy - dp(2), xs, cy + dp(2), p);
+            p.setShader(null);
+            for (int i = 0; i < values.length; i++) {
+                float x = xOf(i);
+                p.setColor(i <= shown + 0.01f ? 0xffffc21a : 0x55ffffff);
+                c.drawRect(x - dp(0.75f), cy + dp(5), x + dp(0.75f), cy + dp(8), p);
+            }
+            // the thumb: a diamond, bigger while dragged
+            float s = dragging ? dp(10) : dp(8);
+            Path d = new Path();
+            d.moveTo(xs, cy - s); d.lineTo(xs + s, cy); d.lineTo(xs, cy + s); d.lineTo(xs - s, cy); d.close();
+            if (dragging) { p.setColor(0x40ffc21a); c.drawCircle(xs, cy, s * 1.7f, p); }
+            p.setColor(YELLOW);
+            c.drawPath(d, p);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(dp(1.2f));
+            p.setColor(0xff3a2a00);
+            c.drawPath(d, p);
+        }
     }
 
     // "V0.2.0 · BUILD 1A2B3C4D" for releases, "NIGHTLY · BUILD 1A2B3C4D" for test builds
