@@ -591,6 +591,7 @@ void startGame(const std::string& game)
 	pushLine("game root: " + rt::config.gameRoot);
 	if (!rt::config.mod.empty()) rt::log("launcher: mod %s", rt::config.mod.c_str());
 	rt::log("launcher: language %s, cutscenes %d, log %d, fast shaders %d, wide screen %d, buttons %d%% / opacity %d%%, drag the map %d, camera rotation %d%%, render resolution %d%%, upscaler %d", rt::config.language.c_str(), (int)rt::config.playMovies, (int)!rt::config.logFile.empty(), (int)rt::config.fastShaders, (int)rt::config.wideScreen, rt::config.buttonSize, rt::config.buttonOpacity, (int)rt::config.panInvert, rt::config.rotateSpeed, rt::config.renderScale, rt::config.upscaler);
+	input::logOptions();
 	patchProfileResolutions();
 	status = "running";
 	started = true;
@@ -610,10 +611,16 @@ int32_t onInput(android_app*, AInputEvent* ev)
 	if (started && !picking)
 	{
 		// the game is running: touches and keys become Win32 mouse / keyboard messages
+		int32_t src = AInputEvent_getSource(ev);
+		bool pad = (src & AINPUT_SOURCE_GAMEPAD) == AINPUT_SOURCE_GAMEPAD || (src & AINPUT_SOURCE_JOYSTICK) == AINPUT_SOURCE_JOYSTICK;
 		if (AInputEvent_getType(ev) == AINPUT_EVENT_TYPE_KEY)
 		{
 			int k = AKeyEvent_getKeyCode(ev), a = AKeyEvent_getAction(ev);
 			if (k == AKEYCODE_VOLUME_UP || k == AKEYCODE_VOLUME_DOWN || k == AKEYCODE_VOLUME_MUTE) return 0;   // let the system change the volume
+			// gamepad buttons (and its d-pad / B / START sent as ordinary keys); a mouse's right button can arrive as BACK too
+			bool padKey = (k >= AKEYCODE_BUTTON_A && k <= AKEYCODE_BUTTON_MODE) || (pad && (k == AKEYCODE_BACK || k == AKEYCODE_MENU || (k >= AKEYCODE_DPAD_UP && k <= AKEYCODE_DPAD_CENTER)));
+			if (padKey) { if (AKeyEvent_getRepeatCount(ev) == 0 && (a == AKEY_EVENT_ACTION_DOWN || a == AKEY_EVENT_ACTION_UP)) input::onPadKey(a == AKEY_EVENT_ACTION_DOWN, k); return 1; }
+			if (k == AKEYCODE_BACK && (src & AINPUT_SOURCE_MOUSE) == AINPUT_SOURCE_MOUSE) return 1;
 			if (a == AKEY_EVENT_ACTION_DOWN || a == AKEY_EVENT_ACTION_UP) input::onKey(a == AKEY_EVENT_ACTION_DOWN, k, AKeyEvent_getMetaState(ev));
 			return 1;
 		}
@@ -621,6 +628,23 @@ int32_t onInput(android_app*, AInputEvent* ev)
 		{
 			int32_t raw = AMotionEvent_getAction(ev);
 			int act = raw & AMOTION_EVENT_ACTION_MASK, idx = (raw & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT;
+			if (pad && !(src & AINPUT_SOURCE_CLASS_POINTER))
+			{
+				// gamepad sticks (the right one is Z / RZ on most pads, RX / RY on some), triggers, d-pad as a hat
+				auto ax = [&](int a) { return AMotionEvent_getAxisValue(ev, a, 0); };
+				float rx = ax(AMOTION_EVENT_AXIS_Z), ry = ax(AMOTION_EVENT_AXIS_RZ);
+				if (rx == 0 && ry == 0) { rx = ax(AMOTION_EVENT_AXIS_RX); ry = ax(AMOTION_EVENT_AXIS_RY); }
+				float lt = std::max(ax(AMOTION_EVENT_AXIS_LTRIGGER), ax(AMOTION_EVENT_AXIS_BRAKE)), rt_ = std::max(ax(AMOTION_EVENT_AXIS_RTRIGGER), ax(AMOTION_EVENT_AXIS_GAS));
+				input::onPadAxes(ax(AMOTION_EVENT_AXIS_X), ax(AMOTION_EVENT_AXIS_Y), rx, ry, lt, rt_, ax(AMOTION_EVENT_AXIS_HAT_X), ax(AMOTION_EVENT_AXIS_HAT_Y));
+				return 1;
+			}
+			if ((src & AINPUT_SOURCE_MOUSE) == AINPUT_SOURCE_MOUSE || AMotionEvent_getToolType(ev, 0) == AMOTION_EVENT_TOOL_TYPE_MOUSE)
+			{
+				input::onMouse(act, AMotionEvent_getX(ev, 0), AMotionEvent_getY(ev, 0), AMotionEvent_getButtonState(ev), AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_VSCROLL, 0));
+				if (input::takeKeyboardToggle()) { rt::log("keyboard: button clicked"); toggleKeyboard(gApp); }
+				return 1;
+			}
+			if (act == AMOTION_EVENT_ACTION_HOVER_MOVE || act == AMOTION_EVENT_ACTION_HOVER_ENTER || act == AMOTION_EVENT_ACTION_HOVER_EXIT || act == AMOTION_EVENT_ACTION_SCROLL) return 1;   // (a stylus hovering)
 			int n = (int)std::min<size_t>(AMotionEvent_getPointerCount(ev), 5);
 			float xs[5], ys[5];
 			for (int i = 0; i < n; i++) { xs[i] = AMotionEvent_getX(ev, i); ys[i] = AMotionEvent_getY(ev, i); }
@@ -727,6 +751,7 @@ void android_main(android_app* app)
 			else if (k == "button_opacity") { int pc = atoi(v.c_str()); if (pc >= 10 && pc <= 100) rt::config.buttonOpacity = pc; }
 			else if (k == "pan_invert") rt::config.panInvert = v == "1";
 			else if (k == "rotate_speed") { int pc = atoi(v.c_str()); if (pc >= 50 && pc <= 2000) rt::config.rotateSpeed = pc; }
+			else if (input::setOption(k, v)) {}
 			else if (k == "ui_scale") { int pc = atoi(v.c_str()); if (pc >= 100 && pc <= 200) rt::config.uiScale = pc / 100.f; }
 			else if (k == "gamepath" && !v.empty())
 			{

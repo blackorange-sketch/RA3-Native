@@ -389,6 +389,27 @@ void hudRects(int sw, int sh, std::vector<HudRect>& out)
 			for (int cc = 0; cc < cols; cc++)
 				if (!(r == 2 && cc > 0 && cc < cols - 1) || cc == 3) rect(kx + 2 + pad + cc * cw + 1, ky + 2 + pad + r * rh + 1, (r == 2 && cc == 3 ? cw * 3 : cw) - 2, rh - 2, 0.85f, 0.85f, 0.88f);
 		hud::draw(rect);
+		// the cursor of the mouse / gamepad / touchpad mode: a classic arrow, black outline, white (yellow while a button is held)
+		float cx, cy, cs; bool held;
+		if (input::cursor(cx, cy, held, cs))
+		{
+			static const char* const kArrow[] = {
+				"B", "BB", "BWB", "BWWB", "BWWWB", "BWWWWB", "BWWWWWB", "BWWWWWWB", "BWWWWWWWB", "BWWWWWWWWB", "BWWWWWWWWWB",
+				"BWWWWWWBBBBB", "BWWWBWWB", "BWWB BWWB", "BWB  BWWB", "BB    BWWB", "B     BWWB", "       BWWB", "       BWWB", "        BB"};
+			int px = std::max(1, (int)lroundf(cs)), ox = (int)cx, oy = (int)cy;
+			for (int r = 0; r < 20; r++)
+			{
+				const char* row = kArrow[r];
+				for (int c = 0; row[c];)
+				{
+					char ch = row[c]; int c0 = c;
+					while (row[c] == ch) c++;
+					if (ch == ' ') continue;
+					bool w = ch == 'W';
+					out.push_back(HudRect{ox + c0 * px, oy + r * px, (c - c0) * px, px, w ? 1.f : 0.f, w ? (held ? 0.85f : 1.f) : 0.f, w ? (held ? 0.25f : 1.f) : 0.f, 1.f});
+				}
+			}
+		}
 	}
 }
 }

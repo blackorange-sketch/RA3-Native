@@ -61,6 +61,8 @@ public class LauncherActivity extends Activity {
     volatile boolean busy;
     List<String> languages = new ArrayList<>();
     String gamePath = "";
+    FrameLayout rootView;
+    GamepadEditor padEditor;   // the gamepad set-up while it is open
 
     @Override
     protected void onCreate(Bundle b) {
@@ -120,6 +122,7 @@ public class LauncherActivity extends Activity {
 
     void buildUi() {
         FrameLayout root = new FrameLayout(this);
+        rootView = root;
         backdrop = new Backdrop(this);
         root.addView(backdrop, new FrameLayout.LayoutParams(-1, -1));
 
@@ -227,6 +230,14 @@ public class LauncherActivity extends Activity {
         sliderRow(pg, "BUTTON OPACITY", "How solid the on-screen buttons are (lower: more of the map shows through)", "button_opacity", new int[]{30, 40, 50, 60, 70, 80, 90, 100}, 100);
         sliderRow(pg, "CAMERA ROTATION", "How fast a two-finger drag turns the camera", "rotate_speed", new int[]{100, 200, 300, 400, 500, 600, 700, 800, 900, 1000}, 300);
         toggleRow(pg, "DRAG THE MAP", "Swipe moves the map under your finger (off: swipe moves the camera, like the mouse)", "pan_invert", false);
+        listRow(pg, "TOUCH CONTROLS", "GESTURES: tap clicks where you touch, swipe scrolls  •  TOUCHPAD: the finger moves a cursor like on a laptop (tap clicks, hold or tap-and-drag selects, two fingers scroll and zoom, three turn the camera)",
+                "touch_mode", new String[]{"GESTURES", "TOUCHPAD"}, new int[]{0, 1}, 0);
+        sliderRow(pg, "CURSOR SPEED", "How fast the gamepad stick and the touchpad move the cursor", "cursor_speed", new int[]{50, 75, 100, 125, 150, 175, 200, 250, 300}, 100);
+        sliderRow(pg, "GAMEPAD MAP SCROLL", "How fast the gamepad stick scrolls the map", "pad_pan_speed", new int[]{50, 75, 100, 125, 150, 175, 200}, 100);
+        LinearLayout padRow = optionRow(pg, "GAMEPAD", "Buttons and sticks of a connected gamepad: what each one does (a mouse and a keyboard work as on a PC)");
+        TextView setUp = arrow("SET UP  ▶");
+        setUp.setOnClickListener(v -> openGamepad());
+        padRow.addView(setUp);
 
         // GRAPHICS
         pg = tabPages[2]; curReset = resetters.get(2);
@@ -268,6 +279,27 @@ public class LauncherActivity extends Activity {
         panel.setAlpha(0f);
         panel.setTranslationX(dp(70));
         panel.animate().alpha(1f).translationX(0f).setStartDelay(160).setDuration(520).setInterpolator(di).start();
+    }
+
+    void openGamepad() {
+        if (padEditor != null) return;
+        padEditor = new GamepadEditor(this);
+        padEditor.open(rootView);
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(android.view.KeyEvent e) {
+        if (padEditor != null) {
+            if (padEditor.onKey(e)) return true;
+            if (e.getKeyCode() == android.view.KeyEvent.KEYCODE_BACK) { if (e.getAction() == android.view.KeyEvent.ACTION_UP) padEditor.close(); return true; }
+        }
+        return super.dispatchKeyEvent(e);
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(android.view.MotionEvent e) {
+        if (padEditor != null && padEditor.onMotion(e)) return true;
+        return super.dispatchGenericMotionEvent(e);
     }
 
     void selectTab(int i, boolean anim) {
@@ -976,6 +1008,11 @@ public class LauncherActivity extends Activity {
         cfg.append("button_opacity=").append(prefs.getInt("button_opacity", 100)).append('\n');
         cfg.append("rotate_speed=").append(prefs.getInt("rotate_speed", 300)).append('\n');
         cfg.append("pan_invert=").append(prefs.getBoolean("pan_invert", false) ? 1 : 0).append('\n');
+        cfg.append("touch_mode=").append(prefs.getInt("touch_mode", 0)).append('\n');
+        cfg.append("cursor_speed=").append(prefs.getInt("cursor_speed", 100)).append('\n');
+        cfg.append("pad_pan_speed=").append(prefs.getInt("pad_pan_speed", 100)).append('\n');
+        for (int i = 0; i < GamepadEditor.KEYS.length; i++)
+            cfg.append("pad_").append(GamepadEditor.KEYS[i]).append('=').append(prefs.getString("pad_" + GamepadEditor.KEYS[i], GamepadEditor.DEFAULTS[i])).append('\n');
         if (!gamePath.isEmpty()) cfg.append("gamepath=").append(gamePath).append('\n');
         try (FileOutputStream o = new FileOutputStream(new File(getFilesDir(), "launcher.cfg"))) {
             o.write(cfg.toString().getBytes("UTF-8"));
@@ -996,6 +1033,7 @@ public class LauncherActivity extends Activity {
         "VULKAN RENDERER AND THE PERFORMANCE OVERLAY  •  LAUNCHER, GRAPHICS",
         "THE FIRST START PREPARES THE SHADERS AND TAKES LONGER  •  LATER STARTS ARE FASTER",
         "WIDE SCREEN SHOWS MORE OF THE MAP  •  LAUNCHER, GRAPHICS",
+        "GAMEPADS, MICE AND KEYBOARDS WORK TOO  •  GAMEPAD BUTTONS: LAUNCHER, CONTROLS",
     };
 
     void writeLoadingScreen() {

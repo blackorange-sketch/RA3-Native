@@ -115,6 +115,25 @@ Most mods are made for patch 1.12 (**RA3 Native**); whether one also runs in RA3
 
 The buttons are see-through so the map shows behind them. With *Wide screen* on they sit in one row at the top centre. Shift, Ctrl and Alt buttons toggle: tap once to hold the key (the button lights up), tap again to release it. `RMB` lit: a tap is a right click (a long press a left click). `LMB` lit: a drag draws a selection box at once, without holding first.
 
+**Touchpad mode** (launcher: *Touch controls* → *Touchpad*): the finger moves a cursor like on a laptop — tap clicks, hold still (or tap and touch again) then drag draws a selection box, two-finger tap is a right click, two fingers together scroll the map, pinch zooms, three fingers sideways turn the camera. The on-screen buttons work as usual.
+
+### Gamepad, mouse and keyboard
+
+A physical mouse and keyboard (USB or Bluetooth) work as on a PC: the cursor, both buttons, middle-button camera turn, the wheel, all hotkeys. A gamepad gets a cursor too; every button and both sticks can be set in the launcher (*Controls* → *Gamepad* → *Set up*: tap a button on the drawn controller and pick what it does, a button pressed on the real gamepad lights up there).
+
+| Gamepad (default) | Action |
+|---|---|
+| Left stick | Scroll the map |
+| Right stick | Move the cursor |
+| A / LT | Left click (hold: selection box) |
+| B / RT | Right click |
+| LB / RB | Turn the camera |
+| D-pad up / down | Zoom |
+| D-pad left / right | `Q` / `W` |
+| X / Y | Stop (`S`) / special ability (`D`) |
+| L3 / R3 (hold) | Ctrl (force fire) / Alt (waypoints) |
+| START / BACK | Menu (`Esc`) / jump to event (`Space`) |
+
 The phone's volume keys keep working, and the screen stays on while the game runs.
 
 ## Launcher options
