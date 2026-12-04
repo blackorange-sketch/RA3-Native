@@ -148,6 +148,12 @@ jobs:
           gradle $TASKS -PbuildId=${{ github.sha }} -PversionName=$APP_VERSION -PversionCode=${{ github.run_number }} -PliftedDir=${{ github.workspace }}/lifted -PglslangDir=${{ github.workspace }}/glslang $L113 $CC_OPT --no-daemon
           cp app/build/outputs/apk/classic/debug/app-classic-debug.apk ../ra3-native.apk
           [ -f app/build/outputs/apk/steam/debug/app-steam-debug.apk ] && cp app/build/outputs/apk/steam/debug/app-steam-debug.apk ../ra3-native-steam.apk
+          # nightly only: the Steam app once more under another package name (RA3 Lab, installs beside it) for testing how
+          # the phone's power management treats a package it has not seen; the native code is reused, only the package changes
+          if [ "${{ github.event_name }}" = "push" ] && [ -f ../ra3-native-steam.apk ]; then
+            gradle assembleSteamDebug -PsteamIdSuffix=.steamlab "-PsteamLabel=RA3 Lab" -PbuildId=${{ github.sha }} -PversionName=$APP_VERSION -PversionCode=${{ github.run_number }} -PliftedDir=${{ github.workspace }}/lifted -PglslangDir=${{ github.workspace }}/glslang $L113 $CC_OPT --no-daemon \
+              && cp app/build/outputs/apk/steam/debug/app-steam-debug.apk ../ra3-native-steam-lab.apk || echo "lab copy not built"
+          fi
           ls -la ../ra3-native*.apk
           command -v ccache >/dev/null && ccache -s | head -8 || echo "built without ccache"
 

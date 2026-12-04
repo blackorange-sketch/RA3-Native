@@ -4,6 +4,7 @@
 #ifdef __ANDROID__
 #include <dlfcn.h>
 #include <unistd.h>
+#include <ctime>
 #include <cstdint>
 #include "rt.h"
 
@@ -22,10 +23,21 @@ namespace rt
 {
 void perfHintFrame(uint64_t workNs, int renderTid)
 {
+	// tests of what the phone's power management makes of the hints: /sdcard/ra3_nohint no session at all,
+	// /sdcard/ra3_hintfull reports the whole frame (as if the game used all of its 33.3 ms)
+	static const bool noHint = access("/sdcard/ra3_nohint", F_OK) == 0, full = access("/sdcard/ra3_hintfull", F_OK) == 0;
+	static int64_t lastNs = 0;
+	timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+	int64_t nowNs = (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+	int64_t wall = lastNs ? nowNs - lastNs : 0;
+	lastNs = nowNs;
+	if (noHint) { if (!tried) { tried = true; log("perf hint: off (/sdcard/ra3_nohint)"); } return; }
+	if (full && wall > 0 && wall < 200000000) workNs = (uint64_t)wall;
 	if (!tried)
 	{
 		if (!renderTid) return;   // wait until the render thread exists, both threads join the session
 		tried = true;
+		if (full) log("perf hint: reports whole frames (/sdcard/ra3_hintfull)");
 		void* lib = dlopen("libandroid.so", RTLD_NOW);
 		if (lib)
 		{

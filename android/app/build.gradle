@@ -36,8 +36,9 @@ android {
         }
         steam {
             dimension 'game'
-            applicationIdSuffix '.steam'
-            manifestPlaceholders = [appLabel: 'RA3 Native Steam']
+            // (-PsteamIdSuffix / -PsteamLabel: the nightly's separate test copy, RA3 Lab)
+            applicationIdSuffix(project.findProperty('steamIdSuffix') ?: '.steam')
+            manifestPlaceholders = [appLabel: (project.findProperty('steamLabel') ?: 'RA3 Native Steam')]
             buildConfigField "boolean", "STEAM", "true"
             externalNativeBuild { cmake { arguments "-DGAME=113" } }
         }
