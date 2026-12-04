@@ -245,8 +245,8 @@ public class LauncherActivity extends Activity {
 
         // GRAPHICS
         pg = tabPages[2]; curReset = resetters.get(2);
-        listRow(pg, "RENDER RESOLUTION", "The game renders at this share of the screen height, the upscaler enlarges it (lower: faster and cooler). With the Vulkan renderer only the 3D is scaled: menus and the sidebar stay sharp. GAME SETTING: the resolution in the game's options",
-                "render_scale", new String[]{"GAME SETTING", "100%", "85%", "75%", "67%", "50%"}, new int[]{0, 100, 85, 75, 67, 50}, 0);
+        listRow(pg, "RENDER RESOLUTION", "The game renders at this share of the screen height, the upscaler enlarges it (lower: faster and cooler). With the Vulkan renderer only the 3D is scaled: menus and the sidebar stay sharp. AUTO: picked at each start from the GPU clock the phone allows. GAME SETTING: the resolution in the game's options",
+                "render_scale", new String[]{"GAME SETTING", "AUTO", "100%", "85%", "75%", "67%", "50%"}, new int[]{0, -1, 100, 85, 75, 67, 50}, 0);
         listRow(pg, "UPSCALER", "How the picture is enlarged to the screen: SGSR (made for Snapdragon, sharp, cheap), FSR 1 (AMD, two passes), BILINEAR (soft)",
                 "upscaler", new String[]{"BILINEAR", "SGSR", "FSR 1"}, new int[]{0, 1, 2}, 1);
         toggleRow(pg, "WIDE SCREEN", "The game fills the whole screen instead of 16:9 (more of the map, buttons on top)", "wide_screen", false);
@@ -330,7 +330,7 @@ public class LauncherActivity extends Activity {
                 if (m.find()) {
                     int n = Integer.parseInt(m.group(1));
                     if (n >= 800) { vk = true; scale = 100; why = "a very fast Adreno: Vulkan, full resolution"; }
-                    else if (n >= 700) { vk = true; scale = 85; why = "a fast Adreno: Vulkan, the 3D at 85% with sharp menus"; }
+                    else if (n >= 700) { vk = true; scale = -1; why = "a fast Adreno: Vulkan, the 3D's resolution picked at each start from the GPU clock the phone allows, menus sharp"; }
                     else if (n >= 600) { scale = 75; why = "an Adreno 600-series: OpenGL ES at 75%"; }
                     else { scale = 67; why = "an older Adreno: OpenGL ES at 67%"; }
                 } else if (gpu.isEmpty()) { why = "the GPU could not be read: OpenGL ES at 75%"; }
@@ -338,7 +338,7 @@ public class LauncherActivity extends Activity {
                 final boolean fvk = vk; final int fscale = scale, fup = up;
                 String msg = "GPU: " + (gpu.isEmpty() ? "unknown" : gpu) + "\n\nSuggested for " + why + ":\n\n"
                         + "•  RENDERER: " + (vk ? "VULKAN" : "OPENGL ES") + "\n"
-                        + "•  RENDER RESOLUTION: " + scale + "%\n"
+                        + "•  RENDER RESOLUTION: " + (scale < 0 ? "AUTO" : scale + "%") + "\n"
                         + "•  UPSCALER: SGSR\n\nEverything can be changed later in GRAPHICS.";
                 new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                         .setTitle("RECOMMENDED SETTINGS")

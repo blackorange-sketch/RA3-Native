@@ -77,10 +77,20 @@ public class MainActivity extends NativeActivity {
             try { getWindow().getDecorView().performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY, android.view.HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING); } catch (Exception ignored) {}
         });
     }
+    // Android 13+: tell the system a game is being played (and loading at first); some phones raise the clocks for it
+    void gameState(boolean loading) {
+        if (android.os.Build.VERSION.SDK_INT < 33) return;
+        try {
+            android.app.GameManager gm = (android.app.GameManager) getSystemService(android.content.Context.GAME_SERVICE);
+            if (gm != null) gm.setGameState(new android.app.GameState(loading, android.app.GameState.MODE_GAMEPLAY_UNINTERRUPTIBLE));
+        } catch (Throwable ignored) {}
+    }
     @Override
     protected void onResume() {
         super.onResume();
         hideSystemUi();
+        gameState(firstResume);
+        if (firstResume) { firstResume = false; getWindow().getDecorView().postDelayed(() -> gameState(false), 25000); }   // (loading: about the first 25 s)
     }
     @Override
     public void onWindowFocusChanged(boolean has) {
@@ -89,6 +99,7 @@ public class MainActivity extends NativeActivity {
     }
     private android.net.wifi.WifiManager.MulticastLock multicastLock;
     private boolean shown;
+    private boolean firstResume = true;
 
     // registered from native code (RegisterNatives)
     public static native void nativeChar(int codeUnit);

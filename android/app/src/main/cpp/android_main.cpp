@@ -23,6 +23,8 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include <functional>
+#include <algorithm>
 #include <deque>
 #include <mutex>
 #include <string>
@@ -533,6 +535,24 @@ static void patchProfileResolutions()
 	uint32_t tw = 0, th = 0;
 	// with Vulkan the game keeps the screen's resolution (its interface sharp) and the renderer draws only the 3D scaled
 	int scale = rt::config.renderScale;
+	if (scale == -1)
+	{
+		// AUTO: the GPU clock the phone allows this time (kgsl max_pwrlevel into the frequency table; some phones hold an app
+		// at 295 of 719 MHz with no heat at all) picks the share: 30 fps in battle at 2690x1260 needs about 550 MHz
+		std::vector<long> table;
+		if (FILE* f = fopen("/sys/class/kgsl/kgsl-3d0/devfreq/available_frequencies", "r")) { long v; while (fscanf(f, "%ld", &v) == 1) table.push_back(v); fclose(f); }
+		std::sort(table.begin(), table.end(), std::greater<long>());
+		long lvl = -1;
+		if (FILE* f = fopen("/sys/class/kgsl/kgsl-3d0/max_pwrlevel", "r")) { if (fscanf(f, "%ld", &lvl) != 1) lvl = -1; fclose(f); }
+		long cap = lvl >= 0 && lvl < (long)table.size() ? table[lvl] / 1000000 : -1;
+		long pixels = (long)sw * sh;   // (the share scales with the screen: 2690x1260 is the reference)
+		double need = cap > 0 ? 550.0 * pixels / (2690.0 * 1260.0) / cap : 1.0;   // the GPU work that fits, as a share of the pixels
+		int pick = need <= 1.0 ? 100 : need <= 1.0 / 0.72 ? 85 : need <= 1.0 / 0.56 ? 75 : need <= 1.0 / 0.45 ? 67 : 50;
+		if (cap <= 0) pick = 85;
+		rt::log("render resolution AUTO: the GPU may run up to %ld MHz now (max_pwrlevel %ld): %d%%", cap, lvl, pick);
+		scale = pick;
+		rt::config.renderScale = pick;
+	}
 	if (scale > 0 && scale < 100 && vkb::wanted())
 	{
 		rt::config.sceneScale = scale / 100.f;
@@ -787,7 +807,7 @@ void android_main(android_app* app)
 			else if (k == "perf_overlay") rt::config.perfOverlay = v == "1";
 			else if (k == "device") rt::log("launcher: phone state at start: %s", v.c_str());
 			else if (k == "fast_shaders") rt::config.fastShaders = v == "1";
-			else if (k == "render_scale") { int s = atoi(v.c_str()); rt::config.renderScale = s >= 25 && s <= 100 ? s : 0; }
+			else if (k == "render_scale") { int s = atoi(v.c_str()); rt::config.renderScale = s == -1 ? -1 : s >= 25 && s <= 100 ? s : 0; }
 			else if (k == "upscaler") { int u = atoi(v.c_str()); rt::config.upscaler = u >= 0 && u <= 2 ? u : 1; }
 			else if (k == "wide_screen") rt::config.wideScreen = v == "1";
 			else if (k == "button_size") { int pc = atoi(v.c_str()); if (pc >= 50 && pc <= 300) rt::config.buttonSize = pc; }
