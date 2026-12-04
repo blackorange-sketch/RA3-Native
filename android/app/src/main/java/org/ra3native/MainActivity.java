@@ -24,7 +24,9 @@ public class MainActivity extends NativeActivity {
     protected void onCreate(android.os.Bundle b) {
         running = true;
         running113 = this instanceof MainActivity113;
+        hideSystemUi();   // before the window is shown: the game's surface starts at the full screen size
         super.onCreate(b);
+        hideSystemUi();
         hidePointer();
         // Wi-Fi drops broadcast/multicast packets unless a multicast lock is held: LAN games find each other by broadcast
         try {
@@ -50,10 +52,34 @@ public class MainActivity extends NativeActivity {
         v.setPointerIcon(icon);
         if (v instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) v).getChildCount(); i++) setPointerIconAll(((ViewGroup) v).getChildAt(i), icon);
     }
+    // full screen without the status and navigation bars (as the launcher); a swipe from the edge shows them for a moment
+    @SuppressWarnings("deprecation")
+    void hideSystemUi() {
+        try {
+            android.view.Window w = getWindow();
+            w.addFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            View d = w.getDecorView();
+            d.setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                w.setDecorFitsSystemWindows(false);
+                android.view.WindowInsetsController c = w.getInsetsController();
+                if (c != null) {
+                    c.hide(android.view.WindowInsets.Type.systemBars());
+                    c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+    @Override
+    protected void onResume() {
+        super.onResume();
+        hideSystemUi();
+    }
     @Override
     public void onWindowFocusChanged(boolean has) {
         super.onWindowFocusChanged(has);
-        if (has) hidePointer();   // (views added later: the keyboard's text field)
+        if (has) { hideSystemUi(); hidePointer(); }   // (back from another app or the keyboard; views added later: the keyboard's text field)
     }
     private android.net.wifi.WifiManager.MulticastLock multicastLock;
     private boolean shown;
