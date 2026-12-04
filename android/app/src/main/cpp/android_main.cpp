@@ -785,6 +785,7 @@ void android_main(android_app* app)
 			else if (k == "log") { if (v != "1") rt::config.logFile.clear(); }
 			else if (k == "fps60") rt::config.fps60 = v == "1";
 			else if (k == "perf_overlay") rt::config.perfOverlay = v == "1";
+			else if (k == "device") rt::log("launcher: phone state at start: %s", v.c_str());
 			else if (k == "fast_shaders") rt::config.fastShaders = v == "1";
 			else if (k == "render_scale") { int s = atoi(v.c_str()); rt::config.renderScale = s >= 25 && s <= 100 ? s : 0; }
 			else if (k == "upscaler") { int u = atoi(v.c_str()); rt::config.upscaler = u >= 0 && u <= 2 ? u : 1; }

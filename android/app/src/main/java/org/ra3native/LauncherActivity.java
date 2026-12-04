@@ -354,6 +354,33 @@ public class LauncherActivity extends Activity {
         }).start();
     }
 
+    // what may hold the GPU's clock down, for the log: battery saver, the thermal status, Android's game mode, charge
+    String deviceState() {
+        StringBuilder b = new StringBuilder();
+        try {
+            android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+            if (pm != null) {
+                b.append("battery saver ").append(pm.isPowerSaveMode() ? "ON" : "off");
+                String[] ts = {"none", "light", "moderate", "severe", "critical", "emergency", "shutdown"};
+                int t = pm.getCurrentThermalStatus();
+                b.append(", thermal status ").append(t >= 0 && t < ts.length ? ts[t] : String.valueOf(t));
+                b.append(", idle ").append(pm.isDeviceIdleMode() ? "yes" : "no");
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                android.app.GameManager gm = (android.app.GameManager) getSystemService(android.content.Context.GAME_SERVICE);
+                if (gm != null) {
+                    String[] gn = {"unsupported", "standard", "performance", "battery", "custom"};
+                    int g = gm.getGameMode();
+                    b.append(", game mode ").append(g >= 0 && g < gn.length ? gn[g] : String.valueOf(g));
+                }
+            }
+            android.os.BatteryManager bm = (android.os.BatteryManager) getSystemService(BATTERY_SERVICE);
+            if (bm != null) b.append(", battery ").append(bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)).append("%").append(bm.isCharging() ? " charging" : "");
+            b.append(", ").append(android.os.Build.MANUFACTURER).append(' ').append(android.os.Build.MODEL).append(", Android ").append(android.os.Build.VERSION.RELEASE);
+        } catch (Throwable e) { b.append(" (").append(e.getClass().getSimpleName()).append(')'); }
+        return b.toString().replace('\n', ' ');
+    }
+
     void openGamepad() {
         if (padEditor != null) return;
         padEditor = new GamepadEditor(this);
@@ -1094,6 +1121,7 @@ public class LauncherActivity extends Activity {
         }
         for (int r = 0; r < 8; r++) cfg.append("pad_radial_").append(r).append('=').append(GamepadEditor.radialValue(prefs, r)).append('\n');
         cfg.append("button_haptics=").append(prefs.getBoolean("button_haptics", true) ? 1 : 0).append('\n');
+        cfg.append("device=").append(deviceState()).append('\n');
         cfg.append("hide_buttons=").append(prefs.getBoolean("hide_buttons", true) ? 1 : 0).append('\n');
         if (!gamePath.isEmpty()) cfg.append("gamepath=").append(gamePath).append('\n');
         try (FileOutputStream o = new FileOutputStream(new File(getFilesDir(), "launcher.cfg"))) {

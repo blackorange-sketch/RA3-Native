@@ -8,6 +8,9 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <vector>
+#include <functional>
+#include <cstdlib>
 #include <string>
 #include <unistd.h>
 
@@ -422,6 +425,26 @@ void sampleGpuClock(int& mhz, int& busy)
 	}
 	mhz = busy = -1;
 	if (!ok) return;
+	// the cap the system puts on the clock (kgsl max_pwrlevel: an index into the frequency table, 0 = fastest), logged
+	// whenever it changes: power profiles and game modes set it, not only heat
+	static std::vector<long> table;
+	static bool tableRead = false;
+	if (!tableRead)
+	{
+		tableRead = true;
+		if (FILE* f = fopen("/sys/class/kgsl/kgsl-3d0/devfreq/available_frequencies", "r")) { long v; while (fscanf(f, "%ld", &v) == 1) table.push_back(v); fclose(f); }
+		std::sort(table.begin(), table.end(), std::greater<long>());
+	}
+	auto capMhz = [&](long lvl) { return lvl >= 0 && lvl < (long)table.size() ? table[lvl] / 1000000 : -1L; };
+	static long lastLvl = -2;
+	long lvl = readNum("/sys/class/kgsl/kgsl-3d0/max_pwrlevel");
+	if (lvl != lastLvl)
+	{
+		int pct = readIntFile("/sys/class/power_supply/battery/capacity"), t = readIntFile("/sys/class/power_supply/battery/temp");
+		if (lastLvl == -2) rt::log("gpu clock cap: %ld MHz (max_pwrlevel %ld); battery %d%%, %d.%d C", capMhz(lvl), lvl, pct, t / 10, std::abs(t % 10));
+		else rt::log("gpu clock cap changed: %ld -> %ld MHz (max_pwrlevel %ld -> %ld); battery %d%%, %d.%d C", capMhz(lastLvl), capMhz(lvl), lastLvl, lvl, pct, t / 10, std::abs(t % 10));
+		lastLvl = lvl;
+	}
 	long c = readNum(clkPath);
 	if (c > 0) mhz = (int)(c / 1000000);
 	busy = (int)readNum("/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage");
@@ -431,7 +454,10 @@ void sampleGpuClock(int& mhz, int& busy)
 	if (n >= 60)
 	{
 		long cap = readNum("/sys/class/kgsl/kgsl-3d0/devfreq/max_freq"), th = readNum("/sys/class/kgsl/kgsl-3d0/thermal_pwrlevel");
-		rt::log("gpu clock: %d / %ld / %d MHz (min / average / max of 30 s; top %ld), busy %ld%%; allowed up to %ld MHz, thermal level %ld", lo, sum / n, hi, maxMhz, bn ? bsum / bn : -1, cap > 0 ? cap / 1000000 : -1, th);
+		long lc = capMhz(lvl), dc = cap > 0 ? cap / 1000000 : -1;
+		int t = readIntFile("/sys/class/power_supply/battery/temp");
+		rt::log("gpu clock: %d / %ld / %d MHz (min / average / max of 30 s; top %ld), busy %ld%%; allowed up to %ld MHz (max_pwrlevel %ld, governor up to %ld), thermal level %ld, battery %d.%d C",
+			lo, sum / n, hi, maxMhz, bn ? bsum / bn : -1, lc > 0 && (dc < 0 || lc < dc) ? lc : dc, lvl, dc, th, t / 10, std::abs(t % 10));
 		n = 0; sum = 0; lo = 1 << 30; hi = 0; bsum = 0; bn = 0;
 	}
 }
