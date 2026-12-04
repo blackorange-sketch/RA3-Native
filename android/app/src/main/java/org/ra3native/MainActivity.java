@@ -71,6 +71,12 @@ public class MainActivity extends NativeActivity {
             }
         } catch (Exception ignored) {}
     }
+    // a short buzz for an on-screen button (called from native code)
+    public void haptic() {
+        runOnUiThread(() -> {
+            try { getWindow().getDecorView().performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY, android.view.HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING); } catch (Exception ignored) {}
+        });
+    }
     @Override
     protected void onResume() {
         super.onResume();

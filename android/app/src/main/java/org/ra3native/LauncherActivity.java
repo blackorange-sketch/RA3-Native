@@ -87,6 +87,8 @@ public class LauncherActivity extends Activity {
         super.onResume();
         if (prefs == null) return;
         refreshGame();
+        // first start: settings suggested for the GPU (once; again from GRAPHICS > RECOMMENDED SETTINGS)
+        if (!prefs.getBoolean("auto_setup_done", false)) new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> autoSetup(false), 900);
         hideSystemUi();
         if (backdrop != null) backdrop.setRunning(true);
     }
@@ -232,6 +234,7 @@ public class LauncherActivity extends Activity {
         toggleRow(pg, "DRAG THE MAP", "Swipe moves the map under your finger (off: swipe moves the camera, like the mouse)", "pan_invert", false);
         listRow(pg, "TOUCH CONTROLS", "GESTURES: tap clicks where you touch, swipe scrolls  •  TOUCHPAD: the finger moves a cursor like on a laptop (tap clicks, hold or tap-and-drag selects, two fingers scroll and zoom, three turn the camera)",
                 "touch_mode", new String[]{"GESTURES", "TOUCHPAD"}, new int[]{0, 1}, 0);
+        toggleRow(pg, "BUTTON VIBRATION", "A short buzz when an on-screen button is pressed", "button_haptics", true);
         toggleRow(pg, "HIDE BUTTONS WITH MOUSE / GAMEPAD", "The on-screen buttons hide while a mouse or gamepad is used, and come back with the next touch", "hide_buttons", true);
         sliderRow(pg, "CURSOR SPEED", "How fast the gamepad stick and the touchpad move the cursor", "cursor_speed", new int[]{50, 75, 100, 125, 150, 175, 200, 250, 300}, 100);
         sliderRow(pg, "GAMEPAD MAP SCROLL", "How fast the gamepad stick scrolls the map", "pad_pan_speed", new int[]{50, 75, 100, 125, 150, 175, 200}, 100);
@@ -249,7 +252,11 @@ public class LauncherActivity extends Activity {
         toggleRow(pg, "WIDE SCREEN", "The game fills the whole screen instead of 16:9 (more of the map, buttons on top)", "wide_screen", false);
         toggleRow(pg, "VULKAN RENDERER", "Experimental: draws with Vulkan instead of OpenGL ES (off: OpenGL ES)", "vulkan", vulkanDefault());
         toggleRow(pg, "FAST SHADERS", "Lower precision in pixel shaders: faster on Mali and weaker GPUs, rare visual glitches", "fast_shaders", false);
-        toggleRow(pg, "PERFORMANCE OVERLAY", "Frame time, GPU time and GPU clock under the FPS counter", "perf_overlay", false);
+        toggleRow(pg, "PERFORMANCE OVERLAY", "Frame time, GPU time, GPU clock, battery and temperatures under the FPS counter", "perf_overlay", false);
+        LinearLayout recRow = optionRow(pg, "RECOMMENDED SETTINGS", "Renderer, render resolution and upscaler suggested for this phone's GPU");
+        TextView recBtn = arrow("CHECK  ▶");
+        recBtn.setOnClickListener(v -> autoSetup(true));
+        recRow.addView(recBtn);
 
         // SYSTEM
         pg = tabPages[3]; curReset = resetters.get(3);
@@ -280,6 +287,71 @@ public class LauncherActivity extends Activity {
         panel.setAlpha(0f);
         panel.setTranslationX(dp(70));
         panel.animate().alpha(1f).translationX(0f).setStartDelay(160).setDuration(520).setInterpolator(di).start();
+    }
+
+    // ---- recommended settings: the GPU's name from a throw-away OpenGL ES context
+    static String gpuName() {
+        android.opengl.EGLDisplay d = android.opengl.EGL14.eglGetDisplay(android.opengl.EGL14.EGL_DEFAULT_DISPLAY);
+        String r = "";
+        try {
+            int[] ver = new int[2];
+            if (!android.opengl.EGL14.eglInitialize(d, ver, 0, ver, 1)) return "";
+            int[] attr = {android.opengl.EGL14.EGL_RENDERABLE_TYPE, android.opengl.EGL14.EGL_OPENGL_ES2_BIT, android.opengl.EGL14.EGL_SURFACE_TYPE, android.opengl.EGL14.EGL_PBUFFER_BIT, android.opengl.EGL14.EGL_NONE};
+            android.opengl.EGLConfig[] cfgs = new android.opengl.EGLConfig[1];
+            int[] n = new int[1];
+            if (!android.opengl.EGL14.eglChooseConfig(d, attr, 0, cfgs, 0, 1, n, 0) || n[0] < 1) return "";
+            android.opengl.EGLContext c = android.opengl.EGL14.eglCreateContext(d, cfgs[0], android.opengl.EGL14.EGL_NO_CONTEXT, new int[]{android.opengl.EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, android.opengl.EGL14.EGL_NONE}, 0);
+            android.opengl.EGLSurface sf = android.opengl.EGL14.eglCreatePbufferSurface(d, cfgs[0], new int[]{android.opengl.EGL14.EGL_WIDTH, 1, android.opengl.EGL14.EGL_HEIGHT, 1, android.opengl.EGL14.EGL_NONE}, 0);
+            if (android.opengl.EGL14.eglMakeCurrent(d, sf, sf, c)) {
+                String g = android.opengl.GLES20.glGetString(android.opengl.GLES20.GL_RENDERER);
+                if (g != null) r = g;
+            }
+            android.opengl.EGL14.eglMakeCurrent(d, android.opengl.EGL14.EGL_NO_SURFACE, android.opengl.EGL14.EGL_NO_SURFACE, android.opengl.EGL14.EGL_NO_CONTEXT);
+            android.opengl.EGL14.eglDestroySurface(d, sf);
+            android.opengl.EGL14.eglDestroyContext(d, c);
+        } catch (Throwable ignored) {
+        } finally {
+            android.opengl.EGL14.eglTerminate(d);
+        }
+        return r;
+    }
+
+    // Adreno 7xx and newer (Snapdragon 8 Gen 1 and later): Vulkan with the 3D at 85% (interface sharp), SGSR; older Adreno,
+    // Mali / Immortalis, PowerVR, Xclipse: OpenGL ES (the Vulkan renderer is tested on Adreno only) at 75%, SGSR
+    void autoSetup(final boolean asked) {
+        new Thread(() -> {
+            final String gpu = gpuName();
+            runOnUiThread(() -> {
+                if (isFinishing()) return;
+                prefs.edit().putBoolean("auto_setup_done", true).apply();
+                boolean vk = false; int scale = 75; int up = 1;
+                String why;
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile("Adreno[^0-9]*([0-9]{3})").matcher(gpu);
+                if (m.find()) {
+                    int n = Integer.parseInt(m.group(1));
+                    if (n >= 800) { vk = true; scale = 100; why = "a very fast Adreno: Vulkan, full resolution"; }
+                    else if (n >= 700) { vk = true; scale = 85; why = "a fast Adreno: Vulkan, the 3D at 85% with sharp menus"; }
+                    else if (n >= 600) { scale = 75; why = "an Adreno 600-series: OpenGL ES at 75%"; }
+                    else { scale = 67; why = "an older Adreno: OpenGL ES at 67%"; }
+                } else if (gpu.isEmpty()) { why = "the GPU could not be read: OpenGL ES at 75%"; }
+                else { why = "not an Adreno (the Vulkan renderer is tested on Adreno only): OpenGL ES at 75%"; }
+                final boolean fvk = vk; final int fscale = scale, fup = up;
+                String msg = "GPU: " + (gpu.isEmpty() ? "unknown" : gpu) + "\n\nSuggested for " + why + ":\n\n"
+                        + "•  RENDERER: " + (vk ? "VULKAN" : "OPENGL ES") + "\n"
+                        + "•  RENDER RESOLUTION: " + scale + "%\n"
+                        + "•  UPSCALER: SGSR\n\nEverything can be changed later in GRAPHICS.";
+                new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle("RECOMMENDED SETTINGS")
+                        .setMessage(msg)
+                        .setPositiveButton("APPLY", (dlg, w) -> {
+                            prefs.edit().putBoolean("vulkan", fvk).putInt("render_scale", fscale).putInt("upscaler", fup).apply();
+                            status("RECOMMENDED SETTINGS APPLIED", YELLOW);
+                            recreate();
+                        })
+                        .setNegativeButton(asked ? "CANCEL" : "KEEP MINE", null)
+                        .show();
+            });
+        }).start();
     }
 
     void openGamepad() {
@@ -1020,6 +1092,8 @@ public class LauncherActivity extends Activity {
             String v2 = prefs.getString("pad2_" + GamepadEditor.KEYS[i], "same");
             if (!v2.equals("same")) cfg.append("pad2_").append(GamepadEditor.KEYS[i]).append('=').append(v2).append('\n');
         }
+        for (int r = 0; r < 8; r++) cfg.append("pad_radial_").append(r).append('=').append(GamepadEditor.radialValue(prefs, r)).append('\n');
+        cfg.append("button_haptics=").append(prefs.getBoolean("button_haptics", true) ? 1 : 0).append('\n');
         cfg.append("hide_buttons=").append(prefs.getBoolean("hide_buttons", true) ? 1 : 0).append('\n');
         if (!gamePath.isEmpty()) cfg.append("gamepath=").append(gamePath).append('\n');
         try (FileOutputStream o = new FileOutputStream(new File(getFilesDir(), "launcher.cfg"))) {

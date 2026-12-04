@@ -33,6 +33,8 @@ bool setOption(const std::string& key, const std::string& value);
 void logOptions();   // once the options are read
 // The cursor of the mouse / gamepad / touchpad mode when it is shown (screen pixels; size: pixels per cursor pixel).
 bool cursor(float& x, float& y, bool& pressed, float& size);
+// True when an on-screen button was just pressed (and button vibration is on): the activity gives a short buzz.
+bool takeHaptic();
 // True when the keyboard button was tapped (consumed by the call).
 bool takeKeyboardToggle();
 }

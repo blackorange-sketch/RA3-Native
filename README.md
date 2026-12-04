@@ -119,14 +119,15 @@ The buttons are see-through so the map shows behind them. With *Wide screen* on 
 
 ### Gamepad, mouse and keyboard
 
-A physical mouse and keyboard (USB or Bluetooth) work as on a PC: the game's own cursors (animated, changing with what is under them), both buttons, middle-button camera turn, the wheel, all hotkeys. A gamepad gets a cursor too; every button and both sticks can be set in the launcher (*Controls* → *Gamepad* → *Set up*: tap a button on the drawn controller and pick what it does, a button pressed on the real gamepad lights up there). Any button can be made a **shift**: while it is held, the other buttons do a second set of actions (*Shift layer* tab of the same screen), so the pad carries twice as many hotkeys. Older pads in DirectInput mode (numbered buttons) work too. The on-screen buttons hide while a mouse or gamepad is used and come back with the next touch (*Controls → Hide buttons with mouse / gamepad*).
+A physical mouse and keyboard (USB or Bluetooth) work as on a PC: the game's own cursors (animated, changing with what is under them), both buttons, middle-button camera turn, the wheel, all hotkeys. A gamepad gets a cursor too; every button and both sticks can be set in the launcher (*Controls* → *Gamepad* → *Set up*: tap a button on the drawn controller and pick what it does, a button pressed on the real gamepad lights up there). Any button can be made a **shift**: while it is held, the other buttons do a second set of actions (*Shift layer* tab of the same screen), so the pad carries twice as many hotkeys. Older pads in DirectInput mode (numbered buttons) work too. The on-screen buttons hide while a mouse or gamepad is used and come back with the next touch (*Controls → Hide buttons with mouse / gamepad*). On-screen buttons give a short vibration (*Controls → Button vibration*). The first start suggests a renderer, render resolution and upscaler for the phone's GPU (again: *Graphics → Recommended settings*); the performance overlay also shows the battery and the battery / GPU temperature.
 
 | Gamepad (default) | Action |
 |---|---|
 | Left stick | Scroll the map |
 | Right stick | Move the cursor |
 | A / LT | Left click (hold: selection box) |
-| B / RT | Right click |
+| B | Right click |
+| RT (hold) | Radial menu: point a stick at a slot, let go (control groups, Q / W, stop, event; set in the launcher) |
 | LB / RB | Turn the camera |
 | D-pad up / down | Zoom |
 | D-pad left / right | `Q` / `W` |

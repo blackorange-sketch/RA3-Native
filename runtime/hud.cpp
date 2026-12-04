@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -216,6 +218,15 @@ bool editingNow() { return editing; }
 std::atomic<bool> hiddenNow{false};
 void setHidden(bool h) { hiddenNow = h && !editing; }
 bool hidden() { return hiddenNow; }
+bool radialOn = false;
+int radialSel = -1;
+std::string radialNames[8];
+void setRadial(bool open, int sel, const char* const* labels)
+{
+	std::lock_guard<std::mutex> g(mu);
+	radialOn = open; radialSel = sel;
+	for (int i = 0; i < 8; i++) radialNames[i] = labels && labels[i] ? labels[i] : "";
+}
 int buttonUnit() { return unit(); }
 bool mouseMode(int b) { std::lock_guard<std::mutex> g(mu); return b >= 0 && b < 2 && mouseLatched[b]; }
 bool kbRect(int& x, int& y, int& w, int& h)
@@ -367,6 +378,25 @@ long readNum(const char* path)
 	return v;
 }
 // every half second: the clock in MHz and the busy percentage; logged every 30 s (min / average / max)
+// battery charge (%) and temperatures (battery, GPU; degrees C, -1: unreadable), every few seconds while the overlay is on
+int readIntFile(const char* path)
+{
+	FILE* f = fopen(path, "rb");
+	if (!f) return INT32_MIN;
+	long v = INT32_MIN;
+	if (fscanf(f, "%ld", &v) != 1) v = INT32_MIN;
+	fclose(f);
+	return (int)v;
+}
+void sampleBattery(int& pct, int& batC, int& gpuC)
+{
+	int c = readIntFile("/sys/class/power_supply/battery/capacity");
+	pct = c >= 0 && c <= 100 ? c : -1;
+	int t = readIntFile("/sys/class/power_supply/battery/temp");   // tenths of a degree
+	batC = t > -400 && t < 1500 ? (t + 5) / 10 : -1;
+	int g = readIntFile("/sys/class/kgsl/kgsl-3d0/temp");          // thousandths (Adreno)
+	gpuC = g > 0 && g < 150000 ? (g + 500) / 1000 : (g > 0 && g < 150 ? g : -1);
+}
 void sampleGpuClock(int& mhz, int& busy)
 {
 	static bool tried = false, ok = false;
@@ -418,6 +448,7 @@ void draw(const DrawRect& rect)
 		static int frames = 0, shown = 0;
 		static double worst = 0, shownMs = 0, shownWorst = 0, shownGpu = -1, shownRen = -1;
 		static int shownMhz = -1, shownBusy = -1;
+		static int shownBat = -1, shownBatC = -1, shownGpuC = -1;
 		auto now = std::chrono::steady_clock::now();
 		double fd = std::chrono::duration<double, std::milli>(now - tl).count(); tl = now;
 		worst = std::max(worst, fd);
@@ -429,6 +460,8 @@ void draw(const DrawRect& rect)
 			uint64_t gn = gGpuNs.exchange(0), rn = gRenNs.exchange(0); uint32_t gc = gGpuN.exchange(0), rc = gRenN.exchange(0);
 			shownGpu = gc ? gn / 1e6 / gc : -1; shownRen = rc ? rn / 1e6 / rc : -1;
 			sampleGpuClock(shownMhz, shownBusy);   // (two small file reads)
+			static int batTick = 0;
+			if (batTick++ % 6 == 0) sampleBattery(shownBat, shownBatC, shownGpuC);   // (every 3 s)
 			frames = 0; worst = 0; t0 = now;
 		}
 		int h = std::max(18, scrH / 36), w = h * 2;
@@ -444,17 +477,45 @@ void draw(const DrawRect& rect)
 			int lh = h, lw = h * 8;
 			R b1 = {scrW - lw - 6, 6 + h + 2, lw, lh}, b2 = {scrW - lw - 6, 6 + h + 2 + lh, lw, lh};
 			bool clk = shownMhz > 0;
-			rect(b1.x, b1.y, lw, lh * (clk ? 3 : 2), 0.05f, 0.05f, 0.06f);
+			// battery and temperatures: battery temperature yellow from 40 C, red from 45 C (where phones start to slow down)
+			char l4[48] = {};
+			int lt = 0;
+			if (shownBat >= 0) lt += snprintf(l4 + lt, sizeof l4 - lt, "BAT %d%%", shownBat);
+			if (shownBatC >= 0) lt += snprintf(l4 + lt, sizeof l4 - lt, "%s%dC", lt ? " " : "", shownBatC);
+			if (shownGpuC >= 0 && lt < 40) lt += snprintf(l4 + lt, sizeof l4 - lt, "%sGPU %dC", lt ? " " : "", shownGpuC);
+			int lines = 2 + (clk ? 1 : 0) + (lt ? 1 : 0);
+			rect(b1.x, b1.y, lw, lh * lines, 0.05f, 0.05f, 0.06f);
 			if (clk)
 			{
 				char l3[40];
 				if (shownBusy >= 0) snprintf(l3, sizeof l3, "%d MHZ %d%%", shownMhz, shownBusy); else snprintf(l3, sizeof l3, "%d MHZ", shownMhz);
 				text(rect, l3, {b1.x, b1.y + 2 * lh, lw, lh}, 0.85f, 0.85f, 0.9f);
 			}
+			if (lt)
+			{
+				bool hot = shownBatC >= 45, warm = shownBatC >= 40;
+				text(rect, l4, {b1.x, b1.y + (clk ? 3 : 2) * lh, lw, lh}, hot ? 0.95f : (warm ? 0.95f : 0.85f), hot ? 0.45f : (warm ? 0.85f : 0.85f), hot ? 0.35f : (warm ? 0.35f : 0.9f));
+			}
 			text(rect, l1, b1, 0.85f, 0.85f, 0.9f);
 			// GPU time red when it alone does not fit a 30 fps frame
 			bool slow = shownGpu > 33.3;
 			text(rect, l2, b2, slow ? 0.95f : 0.85f, slow ? 0.45f : 0.85f, slow ? 0.35f : 0.9f);
+		}
+	}
+	if (radialOn)
+	{
+		// the radial menu: 8 slots on a ring around the screen's centre, the one the stick points at lit
+		int cx = scrW / 2, cy = scrH / 2, rad = scrH * 30 / 100, bw = scrH * 24 / 100, bh = scrH * 8 / 100;
+		box(rect, {cx - bw / 2, cy - bh / 2, bw, bh}, 0.6f, 0.6f, 0.65f, 0.08f, 0.08f, 0.1f);
+		text(rect, radialSel >= 0 ? radialNames[radialSel] : "PICK", {cx - bw / 2 + 4, cy - bh / 2 + 4, bw - 8, bh - 8}, 0.95f, 0.95f, 0.95f);
+		for (int i = 0; i < 8; i++)
+		{
+			float a = i * 3.14159265f / 4.f;
+			int x = cx + (int)(sinf(a) * rad * 1.35f) - bw / 2, y = cy - (int)(cosf(a) * rad) - bh / 2;
+			bool on = i == radialSel;
+			if (on) box(rect, {x, y, bw, bh}, 1.f, 0.78f, 0.1f, 0.55f, 0.38f, 0.02f);
+			else box(rect, {x, y, bw, bh}, 0.6f, 0.6f, 0.65f, 0.12f, 0.12f, 0.14f);
+			text(rect, radialNames[i], {x + 4, y + 4, bw - 8, bh - 8}, on ? 1.f : 0.9f, on ? 1.f : 0.9f, on ? 1.f : 0.92f);
 		}
 	}
 	if (hiddenNow) return;

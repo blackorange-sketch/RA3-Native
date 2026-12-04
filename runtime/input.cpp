@@ -218,14 +218,24 @@ namespace
 {
 bool kbSeen = false;
 // a key press / release as Windows sends it (Alt as WM_SYSKEY* with the context bit; auto-repeat flagged)
-void keyEvent(int vk, bool down)
+void keyEvent(int vk, bool down, int gap = 0)
 {
 	if (vk <= 0 || vk > 255) return;
 	bool alt = vk == 0x12;
 	uint32_t ctx = alt ? 0x20000000u : 0;
-	if (down) { bool rep = keys[vk]; keys[vk] = true; push(alt ? WM_SYSKEYDOWN : WM_KEYDOWN, vk, 1u | ctx | (rep ? 0x40000000u : 0u), 0); }
-	else { keys[vk] = false; push(alt ? WM_SYSKEYUP : WM_KEYUP, vk, 1u | ctx | 0xc0000000u, 0); }
+	if (down) { bool rep = keys[vk]; keys[vk] = true; push(alt ? WM_SYSKEYDOWN : WM_KEYDOWN, vk, 1u | ctx | (rep ? 0x40000000u : 0u), gap); }
+	else { keys[vk] = false; push(alt ? WM_SYSKEYUP : WM_KEYUP, vk, 1u | ctx | 0xc0000000u, gap); }
 }
+// a short press (the release reaches the game a moment later, as a real tap)
+void tapKey(int vk, bool ctrl)
+{
+	if (ctrl) keyEvent(0x11, true);
+	keyEvent(vk, true);
+	keyEvent(vk, false, 50);
+	if (ctrl) keyEvent(0x11, false);
+}
+bool haptics = true;          // launcher: a short vibration when an on-screen button is pressed
+bool hapticPending = false;
 // key presses of the on-screen buttons
 void applyKeyEvs(const std::vector<hud::KeyEv>& kev)
 {
@@ -262,10 +272,10 @@ void toCursor() { cursorHome(); mapTo(cSX, cSY); push(WM_MOUSEMOVE, mouseFlags()
 // gamepad buttons and what they do (launcher: pad_<name>=lmb | rmb | mmb | rotl | rotr | zin | zout | none | k<vk> | ck<vk> (with Ctrl))
 enum { PB_A, PB_B, PB_X, PB_Y, PB_LB, PB_RB, PB_LT, PB_RT, PB_L3, PB_R3, PB_START, PB_BACK, PB_UP, PB_DOWN, PB_LEFT, PB_RIGHT, PB_N };
 const char* const kPadNames[PB_N] = {"a", "b", "x", "y", "lb", "rb", "lt", "rt", "l3", "r3", "start", "back", "up", "down", "left", "right"};
-// A click, B right click, X stop (S), Y special ability (D), bumpers turn the camera, triggers click, stick presses hold Ctrl (force fire) /
+// A click, B right click, X stop (S), Y special ability (D), bumpers turn the camera, LT clicks, RT holds the radial menu, stick presses hold Ctrl (force fire) /
 // Alt (waypoints), START menu (Esc), BACK last event (Space), d-pad up / down zoom, left / right select on screen (Q) / of a kind (W)
-const char* const kPadDefaults[PB_N] = {"lmb", "rmb", "k83", "k68", "rotl", "rotr", "lmb", "rmb", "k17", "k18", "k27", "k32", "zin", "zout", "k81", "k87"};
-enum { BK_NONE, BK_LMB, BK_RMB, BK_MMB, BK_ROTL, BK_ROTR, BK_ZIN, BK_ZOUT, BK_KEY };
+const char* const kPadDefaults[PB_N] = {"lmb", "rmb", "k83", "k68", "rotl", "rotr", "lmb", "radial", "k17", "k18", "k27", "k32", "zin", "zout", "k81", "k87"};
+enum { BK_NONE, BK_LMB, BK_RMB, BK_MMB, BK_ROTL, BK_ROTR, BK_ZIN, BK_ZOUT, BK_KEY, BK_RADIAL };
 struct Bind { int kind = BK_NONE; int vk = 0; bool ctrl = false; };
 Bind binds[PB_N];
 bool bindsSet[PB_N];
@@ -279,6 +289,7 @@ Bind parseBind(const std::string& v)
 {
 	Bind b;
 	if (v == "lmb") b.kind = BK_LMB; else if (v == "rmb") b.kind = BK_RMB; else if (v == "mmb") b.kind = BK_MMB;
+	else if (v == "radial") b.kind = BK_RADIAL;
 	else if (v == "rotl") b.kind = BK_ROTL; else if (v == "rotr") b.kind = BK_ROTR; else if (v == "zin") b.kind = BK_ZIN; else if (v == "zout") b.kind = BK_ZOUT;
 	else
 	{
@@ -289,6 +300,23 @@ Bind parseBind(const std::string& v)
 	return b;
 }
 bool padKeyDown[PB_N], padAxisDown[PB_N], padHeld[PB_N];
+// radial menu: 8 slots clockwise from the top (launcher pad_radial_<n>=k<vk>|LABEL)
+Bind radialBinds[8];
+std::string radialLabelStore[8];
+const char* radialLabels[8];
+bool radialOpen = false;
+int radialSel = -1;
+void radialDefaults()
+{
+	static const char* const def[8] = {"k49|GROUP 1", "k50|GROUP 2", "k51|GROUP 3", "k52|GROUP 4", "k81|KEY Q", "k87|KEY W", "k83|STOP", "k32|EVENT"};
+	for (int i = 0; i < 8; i++) if (radialLabelStore[i].empty() && radialBinds[i].kind == BK_NONE)
+	{
+		std::string v = def[i];
+		size_t bar = v.find('|');
+		radialBinds[i] = parseBind(v.substr(0, bar)); radialLabelStore[i] = v.substr(bar + 1);
+	}
+	for (int i = 0; i < 8; i++) radialLabels[i] = radialLabelStore[i].c_str();
+}
 int mouseHolds[3];                 // gamepad buttons holding each mouse button (A and the trigger can both be "click")
 float axLX = 0, axLY = 0, axRX = 0, axRY = 0;
 bool padPan = false, padRot = false;
@@ -341,6 +369,17 @@ void padButton(int b, bool down)
 		if (down) { if (k.ctrl) keyEvent(0x11, true); keyEvent(k.vk, true); }
 		else { keyEvent(k.vk, false); if (k.ctrl) keyEvent(0x11, false); }
 		break;
+	case BK_RADIAL:
+		// the radial menu: open while held, a stick picks a slot, letting go uses it
+		if (down) { radialOpen = true; radialSel = -1; endPadPan(); endPadRot(); hud::setRadial(true, -1, radialLabels); }
+		else if (radialOpen)
+		{
+			radialOpen = false;
+			hud::setRadial(false, -1, radialLabels);
+			if (radialSel >= 0 && radialBinds[radialSel].kind == BK_KEY) tapKey(radialBinds[radialSel].vk, radialBinds[radialSel].ctrl);
+			radialSel = -1;
+		}
+		break;
 	default: break;   // camera turns: padTick
 	}
 }
@@ -377,6 +416,19 @@ void padTick(int64_t now)
 	float dt = std::min(0.1f, std::max(0.f, (now - lastPadTick) / 1000.f));
 	lastPadTick = now;
 	if (!padSeen) { edgeScroll(now); return; }
+	if (radialOpen)
+	{
+		// the more deflected stick points at a slot (8 sectors, the first one up); back to the centre keeps the choice
+		float x = axRX, y = axRY;
+		if (axLX * axLX + axLY * axLY > x * x + y * y) { x = axLX; y = axLY; }
+		if (x * x + y * y > 0.36f)
+		{
+			float a = atan2f(x, -y);   // 0 up, clockwise
+			int sel = ((int)lroundf(a / (3.14159265f / 4.f)) + 8) % 8;
+			if (sel != radialSel) { radialSel = sel; hud::setRadial(true, sel, radialLabels); }
+		}
+		return;
+	}
 	float panX = 0, panY = 0, rotX = 0, zoomY = 0, cvX = 0, cvY = 0;
 	float st[2][2] = {{axLX, axLY}, {axRX, axRY}};
 	for (int s = 0; s < 2; s++)
@@ -728,6 +780,16 @@ bool setOption(const std::string& k, const std::string& v)
 	else if (k == "pad_ls") { int r = stick(v); if (r >= 0) padStick[0] = r; }
 	else if (k == "pad_rs") { int r = stick(v); if (r >= 0) padStick[1] = r; }
 	else if (k == "hide_buttons") hideButtons = v != "0";
+	else if (k == "button_haptics") haptics = v != "0";
+	else if (k.rfind("pad_radial_", 0) == 0)
+	{
+		int i = atoi(k.c_str() + 11);
+		if (i < 0 || i >= 8) return false;
+		size_t bar = v.find('|');
+		radialBinds[i] = parseBind(v.substr(0, bar));
+		radialLabelStore[i] = bar == std::string::npos ? std::string() : v.substr(bar + 1);
+		if (radialLabelStore[i].empty()) radialLabelStore[i] = radialBinds[i].kind == BK_KEY ? "KEY" : "-";
+	}
 	else if (k == "pad_shift") { shiftBtn = -1; for (int b = 0; b < PB_N; b++) if (v == kPadNames[b]) shiftBtn = b; }
 	else if (k.rfind("pad2_", 0) == 0)
 	{
@@ -752,12 +814,13 @@ void logOptions()
 	{
 		if (!bindsSet[b]) binds[b] = parseBind(kPadDefaults[b]);
 		const Bind& k = binds[b];
-		static const char* kn[] = {"-", "lmb", "rmb", "mmb", "rotl", "rotr", "zin", "zout"};
+		static const char* kn[] = {"-", "lmb", "rmb", "mmb", "rotl", "rotr", "zin", "zout", "key", "radial"};
 		char t[40];
 		if (k.kind == BK_KEY) snprintf(t, sizeof t, "%s%s=%s0x%x", b ? " " : "", kPadNames[b], k.ctrl ? "ctrl+" : "", k.vk); else snprintf(t, sizeof t, "%s%s=%s", b ? " " : "", kPadNames[b], kn[k.kind]);
 		m += t;
 	}
 	if (touchMode == 1) cursorShown = true;
+	radialDefaults();
 	if (shiftBtn >= 0)
 	{
 		m += std::string("; layer 2 while ") + kPadNames[shiftBtn] + " held:";
@@ -776,6 +839,7 @@ bool cursor(float& x, float& y, bool& pressed, float& size)
 	return true;
 }
 
+bool takeHaptic() { std::lock_guard<std::mutex> g(mu); bool r = hapticPending; hapticPending = false; return r; }
 bool takeKeyboardToggle() { std::lock_guard<std::mutex> g(mu); bool r = kbToggle; kbToggle = false; return r; }
 
 void onTouch(int action, int idx, int count, const float* xs, const float* ys)
@@ -787,6 +851,7 @@ void onTouch(int action, int idx, int count, const float* xs, const float* ys)
 	{
 		std::vector<hud::KeyEv> kev;
 		bool used = hud::onTouch(action, idx, count, xs, ys, kev);
+		for (auto& k : kev) if (k.down && haptics) hapticPending = true;
 		applyKeyEvs(kev);   // (Alt arrives as WM_SYSKEYDOWN/UP with the context bit, as on Windows)
 		if (used) { swallow = (action == 0 || action == 5) ? true : swallow; if (action == 1 || action == 3) swallow = false; return; }
 	}

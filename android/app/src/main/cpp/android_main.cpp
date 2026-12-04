@@ -157,6 +157,18 @@ void toggleKeyboard(android_app* app)
 	app->activity->vm->DetachCurrentThread();
 }
 
+// a short vibration (an on-screen button pressed): the activity's view does it (no vibrate permission needed)
+void haptic(android_app* app)
+{
+	static jmethodID mid = nullptr;
+	JNIEnv* env = nullptr;
+	app->activity->vm->AttachCurrentThread(&env, nullptr);
+	if (!mid) { jclass cls = env->GetObjectClass(app->activity->clazz); mid = env->GetMethodID(cls, "haptic", "()V"); if (!mid) env->ExceptionClear(); }
+	if (mid) env->CallVoidMethod(app->activity->clazz, mid);
+	if (env->ExceptionCheck()) env->ExceptionClear();
+	app->activity->vm->DetachCurrentThread();
+}
+
 bool hasAllFilesAccess(android_app* app)
 {
 	if (android_get_device_api_level() < 30) return true;
@@ -679,6 +691,7 @@ int32_t onInput(android_app*, AInputEvent* ev)
 			for (int i = 0; i < n; i++) { xs[i] = AMotionEvent_getX(ev, i); ys[i] = AMotionEvent_getY(ev, i); }
 			input::onTouch(act, idx, n, xs, ys);
 			if (input::takeKeyboardToggle()) { rt::log("keyboard: button tapped"); toggleKeyboard(gApp); }
+			if (input::takeHaptic()) haptic(gApp);
 			return 1;
 		}
 		return 0;

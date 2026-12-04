@@ -22,6 +22,9 @@ void reserves(int sw, int sh, int& left, int& right);
 bool editingNow();
 void setHidden(bool hidden);   // the on-screen buttons hidden (a mouse / gamepad in use)
 bool hidden();
+// the gamepad's radial menu: open, the slot pointed at (-1: none), the 8 slots' names clockwise from the top
+void setRadial(bool open, int sel, const char* const* labels);
+// the overlay's battery / temperature line (read here, from sysfs)
 int buttonUnit();
 bool mouseMode(int b);   // 0: LMB button lit (drag selects at once), 1: RMB button lit (tap = right click)   // the on-screen buttons' size unit (launcher: button size)   // the button editor is open
 // Wide screen: the keyboard button's place in the top row (false: the default top-left corner).

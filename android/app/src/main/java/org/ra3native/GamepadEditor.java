@@ -26,7 +26,7 @@ class GamepadEditor extends FrameLayout {
     // buttons in the native order (input.cpp kPadNames), then the two sticks
     static final String[] KEYS = {"a", "b", "x", "y", "lb", "rb", "lt", "rt", "l3", "r3", "start", "back", "up", "down", "left", "right", "ls", "rs"};
     static final String[] NAMES = {"A", "B", "X", "Y", "LB", "RB", "LT", "RT", "L3 · PRESS", "R3 · PRESS", "START", "BACK", "D-PAD UP", "D-PAD DOWN", "D-PAD LEFT", "D-PAD RIGHT", "LEFT STICK", "RIGHT STICK"};
-    static final String[] DEFAULTS = {"lmb", "rmb", "k83", "k68", "rotl", "rotr", "lmb", "rmb", "k17", "k18", "k27", "k32", "zin", "zout", "k81", "k87", "pan", "cursor"};
+    static final String[] DEFAULTS = {"lmb", "rmb", "k83", "k68", "rotl", "rotr", "lmb", "radial", "k17", "k18", "k27", "k32", "zin", "zout", "k81", "k87", "pan", "cursor"};
     static final int LS = 16, RS = 17;
 
     // what a button can do: value (as in launcher.cfg) and its name
@@ -37,8 +37,27 @@ class GamepadEditor extends FrameLayout {
         {"k83", "STOP (S)"}, {"k68", "SPECIAL ABILITY (D)"}, {"k81", "KEY Q"}, {"k87", "KEY W"}, {"k69", "KEY E"}, {"k82", "KEY R"},
         {"k9", "TAB"}, {"k13", "ENTER"},
         {"other", "OTHER KEY…"}, {"none", "NOTHING"},
+        {"radial", "RADIAL MENU (HOLD)"},
         {"shift", "SHIFT LAYER (HOLD)"},
     };
+    // the radial menu: 8 slots clockwise from the top, each a key with a short name shown on the ring (pad_radial_<n>)
+    static final String[] RADIAL_DEFAULTS = {"k49|GROUP 1", "k50|GROUP 2", "k51|GROUP 3", "k52|GROUP 4", "k81|KEY Q", "k87|KEY W", "k83|STOP", "k32|EVENT"};
+    static final String[] SLOT_NAMES = {"UP", "UP-RIGHT", "RIGHT", "DOWN-RIGHT", "DOWN", "DOWN-LEFT", "LEFT", "UP-LEFT"};
+    static String[][] radialChoices() {
+        List<String[]> l = new ArrayList<>();
+        for (int g = 1; g <= 9; g++) l.add(new String[]{"k" + (48 + g), "GROUP " + g});
+        for (int g = 1; g <= 4; g++) l.add(new String[]{"ck" + (48 + g), "SET GROUP " + g});
+        for (String[] r : ACTIONS) if (r[0].startsWith("k")) l.add(r);
+        l.add(new String[]{"other", "OTHER KEY…"});
+        l.add(new String[]{"none", "NOTHING"});
+        return l.toArray(new String[0][]);
+    }
+    // the ring's font has capitals, digits and a few signs: "STOP (S)" -> "STOP"
+    static String shortLabel(String name) {
+        String n = name.replaceAll("\\s*\\(.*?\\)", "").toUpperCase(java.util.Locale.ROOT).replaceAll("[^A-Z0-9 +\\-:/.]", "").trim();
+        if (n.isEmpty()) n = "KEY";
+        return n.length() > 12 ? n.substring(0, 12) : n;
+    }
     // the second layer's list: "same" keeps the main action
     static final String[][] ACTIONS2;
     static {
@@ -105,6 +124,7 @@ class GamepadEditor extends FrameLayout {
             android.content.SharedPreferences.Editor e = a.prefs.edit();
             for (String k : KEYS) { e.remove("pad_" + k); e.remove("pad2_" + k); }
             e.remove("pad_shift");
+            for (int r = 0; r < 8; r++) e.remove("pad_radial_" + r);
             e.apply();
             setLayer(0);
             pad.invalidate();
@@ -117,6 +137,15 @@ class GamepadEditor extends FrameLayout {
         done.setBackground(a.bevel(LauncherActivity.RED, LauncherActivity.RED_DARK, 0xffff6a5e, LauncherActivity.RED_GLOW, LauncherActivity.RED));
         a.pressable(done);
         done.setOnClickListener(v -> close());
+        TextView radial = a.label("RADIAL MENU…", 10, LauncherActivity.TEXT_DIM, true, 0.15f);
+        radial.setGravity(Gravity.CENTER);
+        radial.setPadding(a.dp(12), a.dp(8), a.dp(12), a.dp(8));
+        radial.setBackground(a.bevel(0xff24272b, 0xff1a1c1f, 0xff3d4247, 0xff3a3f45, 0xff24272b));
+        a.pressable(radial);
+        radial.setOnClickListener(v -> editRadial());
+        LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(-2, -2);
+        rl.rightMargin = a.dp(10);
+        btns.addView(radial, rl);
         btns.addView(reset);
         LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(-2, -2);
         dl.leftMargin = a.dp(10);
@@ -201,6 +230,42 @@ class GamepadEditor extends FrameLayout {
             if (v.equals("other")) { chooseKey(i); return; }
             set(i, v);
         });
+    }
+
+    static String radialValue(android.content.SharedPreferences p, int slot) { return p.getString("pad_radial_" + slot, RADIAL_DEFAULTS[slot]); }
+
+    // the 8 slots, then what the chosen one does
+    void editRadial() {
+        List<String> slots = new ArrayList<>();
+        for (int r = 0; r < 8; r++) {
+            String v = radialValue(a.prefs, r);
+            slots.add(SLOT_NAMES[r] + ":  " + (v.contains("|") ? v.substring(v.indexOf('|') + 1) : v));
+        }
+        a.pickFrom("RADIAL MENU · HOLD ITS BUTTON, POINT A STICK, LET GO", slots, -1, slot -> {
+            final String[][] ch = radialChoices();
+            List<String> names = new ArrayList<>();
+            String cur = radialValue(a.prefs, slot);
+            String curKey = cur.contains("|") ? cur.substring(0, cur.indexOf('|')) : cur;
+            int checked = -1;
+            for (int k = 0; k < ch.length; k++) { names.add(ch[k][1]); if (ch[k][0].equals(curKey)) checked = k; }
+            a.pickFrom("RADIAL · " + SLOT_NAMES[slot], names, checked, k -> {
+                String v = ch[k][0];
+                if (v.equals("other")) {
+                    final List<String[]> keys = allKeys();
+                    List<String> kn = new ArrayList<>();
+                    for (String[] kk : keys) kn.add(kk[1]);
+                    a.pickFrom("RADIAL · " + SLOT_NAMES[slot] + " · KEY", kn, -1, j -> { setRadial(slot, keys.get(j)[0], "KEY " + keys.get(j)[1]); editRadial(); });
+                    return;
+                }
+                setRadial(slot, v, v.equals("none") ? "-" : ch[k][1]);
+                editRadial();
+            });
+        });
+    }
+
+    void setRadial(int slot, String v, String name) {
+        a.prefs.edit().putString("pad_radial_" + slot, v + "|" + shortLabel(name)).apply();
+        pad.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP);
     }
 
     void chooseKey(final int i) {
