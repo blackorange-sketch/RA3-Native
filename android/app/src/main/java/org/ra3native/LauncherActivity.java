@@ -232,6 +232,7 @@ public class LauncherActivity extends Activity {
         toggleRow(pg, "DRAG THE MAP", "Swipe moves the map under your finger (off: swipe moves the camera, like the mouse)", "pan_invert", false);
         listRow(pg, "TOUCH CONTROLS", "GESTURES: tap clicks where you touch, swipe scrolls  •  TOUCHPAD: the finger moves a cursor like on a laptop (tap clicks, hold or tap-and-drag selects, two fingers scroll and zoom, three turn the camera)",
                 "touch_mode", new String[]{"GESTURES", "TOUCHPAD"}, new int[]{0, 1}, 0);
+        toggleRow(pg, "HIDE BUTTONS WITH MOUSE / GAMEPAD", "The on-screen buttons hide while a mouse or gamepad is used, and come back with the next touch", "hide_buttons", true);
         sliderRow(pg, "CURSOR SPEED", "How fast the gamepad stick and the touchpad move the cursor", "cursor_speed", new int[]{50, 75, 100, 125, 150, 175, 200, 250, 300}, 100);
         sliderRow(pg, "GAMEPAD MAP SCROLL", "How fast the gamepad stick scrolls the map", "pad_pan_speed", new int[]{50, 75, 100, 125, 150, 175, 200}, 100);
         LinearLayout padRow = optionRow(pg, "GAMEPAD", "Buttons and sticks of a connected gamepad: what each one does (a mouse and a keyboard work as on a PC)");
@@ -1013,6 +1014,13 @@ public class LauncherActivity extends Activity {
         cfg.append("pad_pan_speed=").append(prefs.getInt("pad_pan_speed", 100)).append('\n');
         for (int i = 0; i < GamepadEditor.KEYS.length; i++)
             cfg.append("pad_").append(GamepadEditor.KEYS[i]).append('=').append(prefs.getString("pad_" + GamepadEditor.KEYS[i], GamepadEditor.DEFAULTS[i])).append('\n');
+        // the second layer: its button, and the buttons that do something else while it is held
+        cfg.append("pad_shift=").append(prefs.getString("pad_shift", "none")).append('\n');
+        for (int i = 0; i < GamepadEditor.LS; i++) {
+            String v2 = prefs.getString("pad2_" + GamepadEditor.KEYS[i], "same");
+            if (!v2.equals("same")) cfg.append("pad2_").append(GamepadEditor.KEYS[i]).append('=').append(v2).append('\n');
+        }
+        cfg.append("hide_buttons=").append(prefs.getBoolean("hide_buttons", true) ? 1 : 0).append('\n');
         if (!gamePath.isEmpty()) cfg.append("gamepath=").append(gamePath).append('\n');
         try (FileOutputStream o = new FileOutputStream(new File(getFilesDir(), "launcher.cfg"))) {
             o.write(cfg.toString().getBytes("UTF-8"));

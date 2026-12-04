@@ -252,7 +252,9 @@ bool cursorShown = false;
 int touchMode = 0;                 // launcher: 0 gestures, 1 touchpad (the finger moves a cursor, like on a laptop)
 int cursorSpeed = 100;             // launcher: cursor speed of the stick and the touchpad, percent
 int padPanSpeed = 100;             // launcher: how fast the stick scrolls the map, percent
-int padStick[2] = {1, 2};          // launcher: left / right stick: 0 nothing, 1 map, 2 cursor, 3 camera turn + zoom
+int padStick[2] = {1, 2};
+bool hideButtons = true;           // launcher: the on-screen buttons hide while a mouse / gamepad is used, come back on a touch
+void usedDevice() { if (hideButtons) hud::setHidden(true); }          // launcher: left / right stick: 0 nothing, 1 map, 2 cursor, 3 camera turn + zoom
 void cursorHome() { if (cSX < 0) { cSX = vx + vw / 2.f; cSY = vy + vh / 2.f; } }
 void clampCursor() { cSX = std::max((float)vx, std::min((float)(vx + vw - 1), cSX)); cSY = std::max((float)vy, std::min((float)(vy + vh - 1), cSY)); }
 void toCursor() { cursorHome(); mapTo(cSX, cSY); push(WM_MOUSEMOVE, mouseFlags(), xy(), 0); }
@@ -267,6 +269,12 @@ enum { BK_NONE, BK_LMB, BK_RMB, BK_MMB, BK_ROTL, BK_ROTR, BK_ZIN, BK_ZOUT, BK_KE
 struct Bind { int kind = BK_NONE; int vk = 0; bool ctrl = false; };
 Bind binds[PB_N];
 bool bindsSet[PB_N];
+// the second layer (Steam Input style): while the shift button (launcher pad_shift) is held, buttons do their pad2_<name>
+// action instead (none set: the main one); the shift button itself does nothing else
+Bind binds2[PB_N];
+bool binds2Set[PB_N];
+int shiftBtn = -1;
+Bind active[PB_N];   // what each held button does (taken when it went down: releasing after the shift is let go still matches)
 Bind parseBind(const std::string& v)
 {
 	Bind b;
@@ -310,7 +318,11 @@ void padButton(int b, bool down)
 	if (padHeld[b] == down) return;
 	padHeld[b] = down;
 	cursorShown = true;
-	const Bind& k = binds[b];
+	usedDevice();
+	if (b == shiftBtn) return;   // (only switches the layer)
+	if (down) active[b] = (shiftBtn >= 0 && padHeld[shiftBtn] && binds2Set[b]) ? binds2[b] : binds[b];
+	const Bind k = active[b];
+	if (!down) active[b] = Bind{};
 	switch (k.kind)
 	{
 	case BK_LMB: case BK_RMB: case BK_MMB:
@@ -381,7 +393,7 @@ void padTick(int64_t now)
 		case 3: rotX += x; zoomY += y; break;
 		}
 	}
-	for (int b = 0; b < PB_N; b++) if (padHeld[b]) { if (binds[b].kind == BK_ROTL) rotX -= 1.f; else if (binds[b].kind == BK_ROTR) rotX += 1.f; }
+	for (int b = 0; b < PB_N; b++) if (padHeld[b]) { if (active[b].kind == BK_ROTL) rotX -= 1.f; else if (active[b].kind == BK_ROTR) rotX += 1.f; }
 	// the cursor: speed grows with the square of the deflection (fine aiming near the centre)
 	if (cvX != 0 || cvY != 0)
 	{
@@ -630,6 +642,7 @@ void onMouse(int action, float x, float y, int buttons, float vscroll)
 	enum { HOVER_EXIT = 10 };
 	if (action == HOVER_EXIT) return;
 	if (!mouseSeen) { mouseSeen = true; log("input: physical mouse"); }
+	usedDevice();
 	static int held = 0;          // buttons as of the last event (bit 0 left, 1 right, 2 middle)
 	static bool onHud = false;    // the left button went down on an on-screen button / the keyboard button
 	cursorShown = true;
@@ -641,7 +654,8 @@ void onMouse(int action, float x, float y, int buttons, float vscroll)
 		int bx, by, bw2, bh2;
 		kbButtonRect(bx, by, bw2, bh2);
 		std::vector<hud::KeyEv> kev;
-		if (x >= bx && x < bx + bw2 && y >= by && y < by + bh2) { kbToggle = true; onHud = true; }
+		if (hud::hidden()) {}
+		else if (x >= bx && x < bx + bw2 && y >= by && y < by + bh2) { kbToggle = true; onHud = true; }
 		else if (hud::onTouch(0, 0, 1, &x, &y, kev)) onHud = true;
 		applyKeyEvs(kev);
 	}
@@ -680,6 +694,11 @@ void onPadKey(bool down, int code)
 	case 102: b = PB_LB; break; case 103: b = PB_RB; break; case 104: b = PB_LT; break; case 105: b = PB_RT; break;
 	case 106: b = PB_L3; break; case 107: b = PB_R3; break; case 108: case 82: b = PB_START; break; case 109: b = PB_BACK; break;
 	case 19: b = PB_UP; break; case 20: b = PB_DOWN; break; case 21: b = PB_LEFT; break; case 22: b = PB_RIGHT; break;
+	// older pads in DirectInput mode number their buttons; the usual order (square, cross, circle, triangle, L1, R1, L2, R2,
+	// select, start, L3, R3); any can be reassigned in the launcher anyway
+	case 188: b = PB_X; break; case 189: b = PB_A; break; case 190: b = PB_B; break; case 191: b = PB_Y; break;
+	case 192: b = PB_LB; break; case 193: b = PB_RB; break; case 194: b = PB_LT; break; case 195: b = PB_RT; break;
+	case 196: b = PB_BACK; break; case 197: b = PB_START; break; case 198: b = PB_L3; break; case 199: b = PB_R3; break;
 	}
 	if (!padSeen) { padSeen = true; log("input: gamepad"); }
 	if (b < 0) return;
@@ -692,6 +711,7 @@ void onPadAxes(float lx, float ly, float rx, float ry, float lt, float rt, float
 	std::lock_guard<std::mutex> g(mu);
 	if (!padSeen) { padSeen = true; log("input: gamepad"); }
 	axLX = lx; axLY = ly; axRX = rx; axRY = ry;
+	if (lx * lx + ly * ly > 0.25f || rx * rx + ry * ry > 0.25f) usedDevice();
 	auto set = [](int b, bool on) { if (padAxisDown[b] != on) { padAxisDown[b] = on; padUpdate(b); } };
 	set(PB_LT, lt > (padAxisDown[PB_LT] ? 0.35f : 0.55f));
 	set(PB_RT, rt > (padAxisDown[PB_RT] ? 0.35f : 0.55f));
@@ -707,6 +727,13 @@ bool setOption(const std::string& k, const std::string& v)
 	else if (k == "pad_pan_speed") { int pc = atoi(v.c_str()); if (pc >= 25 && pc <= 400) padPanSpeed = pc; }
 	else if (k == "pad_ls") { int r = stick(v); if (r >= 0) padStick[0] = r; }
 	else if (k == "pad_rs") { int r = stick(v); if (r >= 0) padStick[1] = r; }
+	else if (k == "hide_buttons") hideButtons = v != "0";
+	else if (k == "pad_shift") { shiftBtn = -1; for (int b = 0; b < PB_N; b++) if (v == kPadNames[b]) shiftBtn = b; }
+	else if (k.rfind("pad2_", 0) == 0)
+	{
+		for (int b = 0; b < PB_N; b++) if (k.compare(5, std::string::npos, kPadNames[b]) == 0) { if (v != "same" && !v.empty()) { binds2[b] = parseBind(v); binds2Set[b] = true; } return true; }
+		return false;
+	}
 	else if (k.rfind("pad_", 0) == 0)
 	{
 		for (int b = 0; b < PB_N; b++) if (k.compare(4, std::string::npos, kPadNames[b]) == 0) { binds[b] = parseBind(v); bindsSet[b] = true; return true; }
@@ -731,6 +758,11 @@ void logOptions()
 		m += t;
 	}
 	if (touchMode == 1) cursorShown = true;
+	if (shiftBtn >= 0)
+	{
+		m += std::string("; layer 2 while ") + kPadNames[shiftBtn] + " held:";
+		for (int b = 0; b < PB_N; b++) if (binds2Set[b]) { char t[40]; snprintf(t, sizeof t, " %s=%d/0x%x", kPadNames[b], binds2[b].kind, binds2[b].vk); m += t; }
+	}
 	static const char* sn[] = {"none", "map", "cursor", "camera"};
 	log("input: touch %s, cursor speed %d%%; gamepad: left stick %s, right stick %s, scroll speed %d%%, %s", touchMode ? "touchpad" : "gestures", cursorSpeed, sn[padStick[0]], sn[padStick[1]], padPanSpeed, m.c_str());
 }
@@ -751,6 +783,7 @@ void onTouch(int action, int idx, int count, const float* xs, const float* ys)
 	std::lock_guard<std::mutex> g(mu);
 	enum { DOWN = 0, UP = 1, MOVE = 2, CANCEL = 3, PDOWN = 5, PUP = 6 };
 	int64_t now = nowMs();
+	if (action == DOWN && hud::hidden()) hud::setHidden(false);   // a touch after the mouse / gamepad: the buttons are back
 	{
 		std::vector<hud::KeyEv> kev;
 		bool used = hud::onTouch(action, idx, count, xs, ys, kev);

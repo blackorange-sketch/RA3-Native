@@ -380,8 +380,9 @@ void hudRects(int sw, int sh, std::vector<HudRect>& out)
 		auto rect = [&](int x, int y, int w, int h, float r, float g, float b) {
 			float lum = 0.3f * r + 0.59f * g + 0.11f * b;
 			float a = opaque ? 1.f : (lum < 0.2f ? 0.3f : lum < 0.6f ? 0.6f : 0.9f) * std::min(1.f, rt::config.buttonOpacity / 100.f * (lum < 0.6f ? 1.f : 1.15f));   // launcher: button opacity (letters fade less)
-			out.push_back(HudRect{x, y, w, h, r, g, b, a});
+			if (w > 0 && h > 0) out.push_back(HudRect{x, y, w, h, r, g, b, a});
 		};
+		if (hud::hidden()) kw = kh = 0;   // (the keyboard button hides with the others)
 		rect(kx, ky, kw, 2, 0.75f, 0.75f, 0.78f); rect(kx, ky + kh - 2, kw, 2, 0.75f, 0.75f, 0.78f);
 		rect(kx, ky + 2, 2, kh - 4, 0.75f, 0.75f, 0.78f); rect(kx + kw - 2, ky + 2, 2, kh - 4, 0.75f, 0.75f, 0.78f);
 		rect(kx + 2, ky + 2, kw - 4, kh - 4, 0.12f, 0.12f, 0.14f);

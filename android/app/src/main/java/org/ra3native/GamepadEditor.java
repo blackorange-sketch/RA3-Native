@@ -37,11 +37,21 @@ class GamepadEditor extends FrameLayout {
         {"k83", "STOP (S)"}, {"k68", "SPECIAL ABILITY (D)"}, {"k81", "KEY Q"}, {"k87", "KEY W"}, {"k69", "KEY E"}, {"k82", "KEY R"},
         {"k9", "TAB"}, {"k13", "ENTER"},
         {"other", "OTHER KEY…"}, {"none", "NOTHING"},
+        {"shift", "SHIFT LAYER (HOLD)"},
     };
+    // the second layer's list: "same" keeps the main action
+    static final String[][] ACTIONS2;
+    static {
+        ACTIONS2 = new String[ACTIONS.length][];
+        ACTIONS2[0] = new String[]{"same", "SAME AS MAIN"};
+        for (int i = 0, j = 1; i < ACTIONS.length; i++) if (!ACTIONS[i][0].equals("shift")) ACTIONS2[j++] = ACTIONS[i];
+    }
     static final String[][] STICK_ROLES = {{"pan", "SCROLL THE MAP"}, {"cursor", "MOVE THE CURSOR"}, {"rotate", "TURN CAMERA + ZOOM"}, {"none", "NOTHING"}};
 
     final LauncherActivity a;
     final PadView pad;
+    int layer;                 // 0 main, 1 while the shift button is held
+    TextView tabMain, tabShift;
 
     GamepadEditor(LauncherActivity act) {
         super(act);
@@ -59,6 +69,27 @@ class GamepadEditor extends FrameLayout {
         TextView hint = a.label("Tap a button or its label to choose what it does  •  press a button on your gamepad to find it", 10, LauncherActivity.TEXT_DIM, false, 0f);
         hint.setPadding(0, a.dp(3), 0, 0);
         head.addView(hint);
+        // layer tabs: MAIN / WITH <shift> HELD
+        LinearLayout tabs = new LinearLayout(act);
+        tabMain = a.label("MAIN", 11, LauncherActivity.TEXT, true, 0.15f);
+        tabShift = a.label("SHIFT LAYER", 11, LauncherActivity.TEXT, true, 0.15f);
+        for (TextView tv : new TextView[]{tabMain, tabShift}) {
+            tv.setGravity(Gravity.CENTER);
+            tv.setPadding(a.dp(14), a.dp(5), a.dp(14), a.dp(5));
+            a.pressable(tv);
+            LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(-2, -2);
+            tl.leftMargin = tl.rightMargin = a.dp(3);
+            tabs.addView(tv, tl);
+        }
+        tabMain.setOnClickListener(v -> setLayer(0));
+        tabShift.setOnClickListener(v -> {
+            if (shiftIndex() < 0) { a.status("FIRST GIVE A BUTTON: SHIFT LAYER (HOLD)", LauncherActivity.YELLOW); return; }
+            setLayer(1);
+        });
+        LinearLayout.LayoutParams tsl = new LinearLayout.LayoutParams(-2, -2);
+        tsl.topMargin = a.dp(6);
+        head.addView(tabs, tsl);
+        setLayer(0);
         FrameLayout.LayoutParams hl = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         hl.topMargin = a.dp(12);
         head.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -72,8 +103,10 @@ class GamepadEditor extends FrameLayout {
         a.pressable(reset);
         reset.setOnClickListener(v -> {
             android.content.SharedPreferences.Editor e = a.prefs.edit();
-            for (String k : KEYS) e.remove("pad_" + k);
+            for (String k : KEYS) { e.remove("pad_" + k); e.remove("pad2_" + k); }
+            e.remove("pad_shift");
             e.apply();
+            setLayer(0);
             pad.invalidate();
             a.status("GAMEPAD RESET", LauncherActivity.YELLOW);
             v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
@@ -105,9 +138,31 @@ class GamepadEditor extends FrameLayout {
         animate().alpha(0f).setDuration(160).withEndAction(() -> { if (getParent() != null) ((FrameLayout) getParent()).removeView(this); a.padEditor = null; }).start();
     }
 
-    String value(int i) { return a.prefs.getString("pad_" + KEYS[i], DEFAULTS[i]); }
+    String value(int i) {
+        if (i == shiftIndex()) return "shift";
+        if (layer == 1 && i < LS) return a.prefs.getString("pad2_" + KEYS[i], "same");
+        return a.prefs.getString("pad_" + KEYS[i], DEFAULTS[i]);
+    }
+
+    // the button that holds the second layer (-1: none)
+    int shiftIndex() {
+        String sh = a.prefs.getString("pad_shift", "none");
+        for (int i = 0; i < LS; i++) if (KEYS[i].equals(sh)) return i;
+        return -1;
+    }
+
+    void setLayer(int l) {
+        layer = l;
+        int si = shiftIndex();
+        tabShift.setText(si >= 0 ? "WITH " + NAMES[si].replace(" · PRESS", "") + " HELD" : "SHIFT LAYER");
+        tabMain.setBackground(a.bevel(l == 0 ? LauncherActivity.RED : 0xff24272b, l == 0 ? LauncherActivity.RED_DARK : 0xff1a1c1f, l == 0 ? 0xffff6a5e : 0xff3d4247, l == 0 ? LauncherActivity.RED_GLOW : 0xff3a3f45, l == 0 ? LauncherActivity.RED : 0xff24272b));
+        tabShift.setBackground(a.bevel(l == 1 ? LauncherActivity.RED : 0xff24272b, l == 1 ? LauncherActivity.RED_DARK : 0xff1a1c1f, l == 1 ? 0xffff6a5e : 0xff3d4247, l == 1 ? LauncherActivity.RED_GLOW : 0xff3a3f45, l == 1 ? LauncherActivity.RED : 0xff24272b));
+        tabShift.setAlpha(si >= 0 ? 1f : 0.5f);
+        if (pad != null) pad.invalidate();
+    }
 
     static String actionName(String v) {
+        if (v.equals("same")) return "SAME AS MAIN";
         for (String[] r : ACTIONS) if (r[0].equals(v)) return r[1];
         for (String[] r : STICK_ROLES) if (r[0].equals(v)) return r[1];
         if (v.startsWith("ck")) return "CTRL+" + keyName(v.substring(1));
@@ -135,12 +190,13 @@ class GamepadEditor extends FrameLayout {
     void choose(final int i) {
         pad.selected = i;
         pad.invalidate();
-        final String[][] list = i >= LS ? STICK_ROLES : ACTIONS;
+        if (layer == 1 && i == shiftIndex()) { a.status("THIS BUTTON HOLDS THE LAYER", LauncherActivity.YELLOW); return; }
+        final String[][] list = i >= LS ? STICK_ROLES : layer == 1 ? ACTIONS2 : ACTIONS;
         List<String> names = new ArrayList<>();
         int checked = -1;
         String cur = value(i);
         for (int k = 0; k < list.length; k++) { names.add(list[k][1]); if (list[k][0].equals(cur)) checked = k; }
-        a.pickFrom(NAMES[i], names, checked, k -> {
+        a.pickFrom(layer == 1 && i < LS ? NAMES[i] + " · SHIFT LAYER" : NAMES[i], names, checked, k -> {
             String v = list[k][0];
             if (v.equals("other")) { chooseKey(i); return; }
             set(i, v);
@@ -156,7 +212,12 @@ class GamepadEditor extends FrameLayout {
     }
 
     void set(int i, String v) {
-        a.prefs.edit().putString("pad_" + KEYS[i], v).apply();
+        android.content.SharedPreferences.Editor e = a.prefs.edit();
+        if (v.equals("shift")) e.putString("pad_shift", KEYS[i]);   // (the button's own action is kept for when it stops being the shift)
+        else if (layer == 1 && i < LS) e.putString("pad2_" + KEYS[i], v);
+        else { e.putString("pad_" + KEYS[i], v); if (i == shiftIndex()) e.remove("pad_shift"); }
+        e.apply();
+        setLayer(layer);
         pad.flash(i);
         pad.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP);
     }
@@ -180,6 +241,19 @@ class GamepadEditor extends FrameLayout {
             case KeyEvent.KEYCODE_DPAD_DOWN: return 13;
             case KeyEvent.KEYCODE_DPAD_LEFT: return 14;
             case KeyEvent.KEYCODE_DPAD_RIGHT: return 15;
+            // DirectInput pads (numbered buttons), in the native side's order
+            case KeyEvent.KEYCODE_BUTTON_1: return 2;
+            case KeyEvent.KEYCODE_BUTTON_2: return 0;
+            case KeyEvent.KEYCODE_BUTTON_3: return 1;
+            case KeyEvent.KEYCODE_BUTTON_4: return 3;
+            case KeyEvent.KEYCODE_BUTTON_5: return 4;
+            case KeyEvent.KEYCODE_BUTTON_6: return 5;
+            case KeyEvent.KEYCODE_BUTTON_7: return 6;
+            case KeyEvent.KEYCODE_BUTTON_8: return 7;
+            case KeyEvent.KEYCODE_BUTTON_9: return 11;
+            case KeyEvent.KEYCODE_BUTTON_10: return 10;
+            case KeyEvent.KEYCODE_BUTTON_11: return 8;
+            case KeyEvent.KEYCODE_BUTTON_12: return 9;
         }
         return -1;
     }
@@ -194,8 +268,12 @@ class GamepadEditor extends FrameLayout {
         int i = indexOfKey(e.getKeyCode());
         if (e.getKeyCode() == KeyEvent.KEYCODE_BACK || e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_B) i = 1;
         if (i < 0) return false;
-        if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) { pad.held[i] = true; pad.selected = i; pad.flash(i); }
-        else if (e.getAction() == KeyEvent.ACTION_UP) { pad.held[i] = false; pad.invalidate(); }
+        boolean sh = i == shiftIndex();
+        if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
+            pad.held[i] = true; pad.flash(i);
+            if (sh) setLayer(1); else pad.selected = i;   // (holding the shift button shows its layer)
+        }
+        else if (e.getAction() == KeyEvent.ACTION_UP) { pad.held[i] = false; if (sh) setLayer(0); pad.invalidate(); }
         return true;
     }
 

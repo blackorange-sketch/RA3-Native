@@ -555,6 +555,11 @@ static void patchProfileResolutions()
 		while ((n = fread(buf, 1, sizeof buf, in)) > 0) text.append(buf, n);
 		fclose(in);
 		bool changed = false;
+		// the player's own resolution, kept while the launcher's render resolution replaces it, and put back when the
+		// launcher is set to GAME SETTING again
+		std::string keep = dir + "/ra3native_resolution.txt";
+		int keptW = 0, keptH = 0;
+		if (FILE* k = fopen(keep.c_str(), "rb")) { if (fscanf(k, "%d %d", &keptW, &keptH) != 2) keptW = keptH = 0; fclose(k); }
 		size_t pos = 0;
 		while (pos < text.size())
 		{
@@ -563,8 +568,23 @@ static void patchProfileResolutions()
 			pos = eol == std::string::npos ? text.size() : eol + 1;
 			int w = 0, h = 0;
 			char key[16] = {};
+			if (!tw && keptW > 0 && keptH > 0 && sscanf(line.c_str(), " %15[A-Za-z] = %d %d", key, &w, &h) == 3 && strcasecmp(key, "Resolution") == 0)
+			{
+				// GAME SETTING again: the resolution from before (then the wide-screen check below as usual)
+				if (w != keptW || h != keptH)
+				{
+					rt::log("render resolution: %s: back to the game's own Resolution %d %d (was %d %d)", e->d_name, keptW, keptH, w, h);
+					std::string cr = !line.empty() && line.back() == '\r' ? "\r" : "";
+					line = "Resolution = " + std::to_string(keptW) + " " + std::to_string(keptH) + cr;
+					changed = true;
+				}
+				remove(keep.c_str());
+				sscanf(line.c_str(), " %15[A-Za-z] = %d %d", key, &w, &h);
+				keptW = keptH = 0;
+			}
 			if (sscanf(line.c_str(), " %15[A-Za-z] = %d %d", key, &w, &h) == 3 && strcasecmp(key, "Resolution") == 0 && w > 0 && h > 0 && tw && ((uint32_t)w != tw || (uint32_t)h != th))
 			{
+				if (keptW <= 0) { if (FILE* k = fopen(keep.c_str(), "wb")) { fprintf(k, "%d %d\n", w, h); fclose(k); keptW = w; keptH = h; } }
 				rt::log("render resolution: %s: Resolution %d %d -> %u %u", e->d_name, w, h, tw, th);
 				std::string cr = !line.empty() && line.back() == '\r' ? "\r" : "";
 				line = "Resolution = " + std::to_string(tw) + " " + std::to_string(th) + cr;
@@ -627,7 +647,7 @@ int32_t onInput(android_app*, AInputEvent* ev)
 			int k = AKeyEvent_getKeyCode(ev), a = AKeyEvent_getAction(ev);
 			if (k == AKEYCODE_VOLUME_UP || k == AKEYCODE_VOLUME_DOWN || k == AKEYCODE_VOLUME_MUTE) return 0;   // let the system change the volume
 			// gamepad buttons (and its d-pad / B / START sent as ordinary keys); a mouse's right button can arrive as BACK too
-			bool padKey = (k >= AKEYCODE_BUTTON_A && k <= AKEYCODE_BUTTON_MODE) || (pad && (k == AKEYCODE_BACK || k == AKEYCODE_MENU || (k >= AKEYCODE_DPAD_UP && k <= AKEYCODE_DPAD_CENTER)));
+			bool padKey = (k >= AKEYCODE_BUTTON_A && k <= AKEYCODE_BUTTON_MODE) || (k >= AKEYCODE_BUTTON_1 && k <= AKEYCODE_BUTTON_16) || (pad && (k == AKEYCODE_BACK || k == AKEYCODE_MENU || (k >= AKEYCODE_DPAD_UP && k <= AKEYCODE_DPAD_CENTER)));
 			if (padKey) { if (AKeyEvent_getRepeatCount(ev) == 0 && (a == AKEY_EVENT_ACTION_DOWN || a == AKEY_EVENT_ACTION_UP)) input::onPadKey(a == AKEY_EVENT_ACTION_DOWN, k); return 1; }
 			if (k == AKEYCODE_BACK && (src & AINPUT_SOURCE_MOUSE) == AINPUT_SOURCE_MOUSE) return 1;
 			if (a == AKEY_EVENT_ACTION_DOWN || a == AKEY_EVENT_ACTION_UP) input::onKey(a == AKEY_EVENT_ACTION_DOWN, k, AKeyEvent_getMetaState(ev));

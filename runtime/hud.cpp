@@ -212,6 +212,10 @@ namespace hud
 {
 void setScreen(int sw, int sh) { std::lock_guard<std::mutex> g(mu); scrW = sw; scrH = sh; load(); buildPages(); }
 bool editingNow() { return editing; }
+// the on-screen buttons hidden while a mouse / gamepad is used (launcher: HIDE BUTTONS); the FPS counter stays
+std::atomic<bool> hiddenNow{false};
+void setHidden(bool h) { hiddenNow = h && !editing; }
+bool hidden() { return hiddenNow; }
 int buttonUnit() { return unit(); }
 bool mouseMode(int b) { std::lock_guard<std::mutex> g(mu); return b >= 0 && b < 2 && mouseLatched[b]; }
 bool kbRect(int& x, int& y, int& w, int& h)
@@ -242,6 +246,7 @@ bool onTouch(int action, int idx, int count, const float* xs, const float* ys, s
 	enum { DOWN = 0, UP = 1, CANCEL = 3, PDOWN = 5, PUP = 6 };
 	bool isDown = action == DOWN || action == PDOWN;
 	bool isUp = action == UP || action == PUP || action == CANCEL;
+	if (hiddenNow && pressed < 0) return false;
 	float x = xs[idx], y = ys[idx];
 	if (isUp && pressed >= 0 && (action != PUP || idx == pressedPtr))
 	{
@@ -452,6 +457,7 @@ void draw(const DrawRect& rect)
 			text(rect, l2, b2, slow ? 0.95f : 0.85f, slow ? 0.45f : 0.85f, slow ? 0.35f : 0.9f);
 		}
 	}
+	if (hiddenNow) return;
 	R e = editRect();
 	box(rect, e, editing ? 0.95f : 0.6f, editing ? 0.75f : 0.6f, editing ? 0.1f : 0.65f, 0.12f, 0.12f, 0.14f);
 	text(rect, editing ? "DONE" : "EDIT", {e.x + 2, e.y + 2, e.w - 4, e.h - 4}, 0.9f, 0.9f, 0.92f);
