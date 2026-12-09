@@ -77,6 +77,12 @@ uint32_t bump(uint32_t size)
 	return a;
 }
 
+// Stack + TEB blocks of finished threads, reused by the next thread. The region holds only ~55 blocks of 4 MiB, and
+// the game keeps starting short threads (a job wrapper every ~20 s, one per network connection attempt): a player's
+// game died with "out of thread address space" after 75-90 minutes, at thread 4151 each time.
+std::mutex stackMu;
+std::vector<uint32_t> freeStacks;   // block start (the TEB); guarded by stackMu
+
 struct Waitable
 {
 	Kind kind;
@@ -185,6 +191,10 @@ void threadMain(ThreadObj* t)
 	cpu.r[ESP] = top - 16;
 	if (t->fn == gb::ThreadWrap1 || t->fn == gb::ThreadWrap2) log("thread %u starts: wrapper %08x real fn %08x arg %08x", t->tid, t->fn, guest::load<uint32_t>(t->arg + 0x10), guest::load<uint32_t>(t->arg + 0x14));
 	uint32_t r = callGuestRet(&cpu, t->fn, {t->arg}, 4);
+	{
+		std::lock_guard<std::mutex> sl(stackMu);
+		freeStacks.push_back(low - 0x10000);   // the guest code of this thread has returned: its stack is free
+	}
 	std::lock_guard<std::mutex> l(waitMu);
 	t->exitCode = r;
 	t->signaled = true;
@@ -202,7 +212,12 @@ void setLastError(uint32_t e) { if (tctx.teb) guest::store<uint32_t>(tctx.teb + 
 
 uint32_t newGuestStack(uint32_t& low)
 {
-	uint32_t a = bump(StackSize + 0x10000);   // TEB + stack share one block
+	uint32_t a = 0;   // TEB + stack share one block: a finished thread's, else a new one
+	{
+		std::lock_guard<std::mutex> l(stackMu);
+		if (!freeStacks.empty()) { a = freeStacks.back(); freeStacks.pop_back(); }
+	}
+	if (!a) a = bump(StackSize + 0x10000);
 	low = a + 0x10000;
 	return a + 0x10000 + StackSize;
 }
