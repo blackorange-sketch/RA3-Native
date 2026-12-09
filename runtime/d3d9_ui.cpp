@@ -57,11 +57,14 @@ std::vector<UiRect> gUiPops;     // tooltip boxes scaled this frame (unscaled co
 bool gUiMenu = false;      // a big window covers the battle this frame
 bool gUiNested = false;     // drawing a rebuilt interface draw (no second analysis)
 uint32_t gUiWorldDraws = 0;
+// In a battle (from the end of the last frame). It starts at 50+ depth-tested draws in a frame and ends only after
+// half a second with none: a view of open water has few draws, and the side bars blurred over the battle (#19).
+bool gUiBattle = false;
 uint32_t gAptDraws = 0, gVideoDraws = 0;
 float gCamRegs[16]; uint32_t gCamRegsFrame = ~0u; bool gCamRegsNew = false;   // interface (Flash) and video draws this frame: menu vs. loading screen / cutscene   // depth-tested draws this frame: the HUD is scaled in a battle only, not in menus
 float uiScaleFor(const DrawCall& dc, const DeclElem* els, uint32_t nEls, float& axN, float& ayN, float& ax, float& ay, std::vector<uint8_t>& split)
 {
-	if (gUiNested || gUiScale <= 1.001f || gUiWorldDraws < 50 || !dev.vs || !isBack(dev.rt0)) return 0.f;
+	if (gUiNested || gUiScale <= 1.001f || (!gUiBattle && gUiWorldDraws < 50) || !dev.vs || !isBack(dev.rt0)) return 0.f;
 	if (gUiDiag && gUiAptSeen)
 	{
 		// every back-buffer draw after the first interface draw: which shaders draw the rest (texts)
@@ -314,7 +317,11 @@ void uiEndFrame(uint32_t gFrameNo)
 		gUiPub.swap(gUiCur); gUiCur.clear();
 		{
 			static int diagFrames = 0;
-			bool inGame = gUiWorldDraws >= 50;
+			static int none = 0;
+			if (gUiWorldDraws >= 50) { gUiBattle = true; none = 0; }
+			else if (gUiWorldDraws == 0 && gUiBattle && ++none >= 15) { gUiBattle = false; none = 0; }
+			else if (gUiWorldDraws > 0) none = 0;
+			bool inGame = gUiBattle;
 			// /sdcard/ra3_uidiag: a frame every 1.5 s (40 in all), to catch a tooltip held open
 			static const bool uiDiagFlag = access("/sdcard/ra3_uidiag", F_OK) == 0;
 			gUiDiag = inGame && gUiScale > 1.001f && (uiDiagFlag ? diagFrames < 40 && gFrameNo % 45 == 0 : diagFrames < 3 && gFrameNo % 900 == 0 && verbose());
@@ -339,11 +346,8 @@ void uiEndFrame(uint32_t gFrameNo)
 }
 void sideBars(bool& inGameOut, bool& blurOut)
 {
-	// battle vs. menu with a few frames of hysteresis both ways: no jump when a mission starts or ends
-	static int streak = 0; static bool inGame = false;
-	bool now = gUiWorldDraws >= 50;
-	streak = now != inGame ? streak + 1 : 0;
-	if (streak >= (now ? 1 : 3)) { inGame = now; streak = 0; }
+	// battle vs. menu: gUiBattle (set in uiEndFrame, half a second without world draws before it ends), or a battle that starts now
+	bool inGame = gUiBattle || gUiWorldDraws >= 50;
 	// menus get blurred side bars in the game's colours; loading screens and videos (few interface draws) stay black
 	static int bstreak = 0; static bool blur = false;
 	bool bnow = !inGame && gAptDraws >= 12;
