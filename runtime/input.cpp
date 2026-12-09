@@ -723,6 +723,8 @@ void onMouse(int action, float x, float y, int buttons, float vscroll)
 		mapTo(x, y);
 		if (curX != ox || curY != oy) push(WM_MOUSEMOVE, mouseFlags(), xy(), 0);
 	}
+	// mouse clicks in the log, with the screen it is mapped to (#20: the cursor drifts from the system one in DeX)
+	if (changed & buttons & 7) { static int nl = 0; if (nl++ < 30) log("input: mouse DOWN screen %.0f,%.0f -> game %d,%d (back %dx%d view %d,%d %dx%d, screen %dx%d)", x, y, curX, curY, bw, bh, vx, vy, vw, vh, scrW, scrH); }
 	for (int b = 0; b < 3; b++)
 	{
 		if (!(changed & (1 << b))) continue;
