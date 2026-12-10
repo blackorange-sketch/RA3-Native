@@ -688,6 +688,24 @@ void setBackSize(int w, int h) { bw = w; bh = h; }
 void backSize(int& w, int& h) { w = bw; h = bh; }
 void setView(int x, int y, int w, int h, int backW, int backH) { vx = x; vy = y; vw = w; vh = h; bw = backW; bh = backH; }
 
+void onMouseRel(int action, float dx, float dy, int buttons, float vscroll)
+{
+	float x, y;
+	{
+		std::lock_guard<std::mutex> g(mu);
+		static bool started = false;
+		if (!started)
+		{
+			started = true;
+			log("input: mouse captured (relative motion, no system cursor)");
+			if (!cursorShown) { cSX = scrW * 0.5f; cSY = scrH * 0.5f; }
+		}
+		cSX = std::max(0.f, std::min((float)(scrW - 1), cSX + dx));
+		cSY = std::max(0.f, std::min((float)(scrH - 1), cSY + dy));
+		x = cSX; y = cSY;
+	}
+	onMouse(action, x, y, buttons, vscroll);
+}
 void onMouse(int action, float x, float y, int buttons, float vscroll)
 {
 	std::lock_guard<std::mutex> g(mu);

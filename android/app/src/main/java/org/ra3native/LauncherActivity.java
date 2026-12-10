@@ -234,6 +234,8 @@ public class LauncherActivity extends Activity {
         toggleRow(pg, "DRAG THE MAP", "Swipe moves the map under your finger (off: swipe moves the camera, like the mouse)", "pan_invert", false);
         listRow(pg, "TOUCH CONTROLS", "GESTURES: tap clicks where you touch, swipe scrolls  •  TOUCHPAD: the finger moves a cursor like on a laptop (tap clicks, hold or tap-and-drag selects, two fingers scroll and zoom, three turn the camera)",
                 "touch_mode", new String[]{"GESTURES", "TOUCHPAD"}, new int[]{0, 1}, 0);
+        listRow(pg, "MOUSE CAPTURE", "The game takes the mouse: no system cursor, the game's cursor follows the mouse. AUTO: in Samsung DeX or on an external screen. Switch apps with Alt+Tab or the taskbar while it is on",
+                "mouse_capture", new String[]{"AUTO", "ON", "OFF"}, new int[]{0, 1, 2}, 0);
         toggleRow(pg, "BUTTON VIBRATION", "A short buzz when an on-screen button is pressed", "button_haptics", true);
         toggleRow(pg, "HIDE BUTTONS WITH MOUSE / GAMEPAD", "The on-screen buttons hide while a mouse or gamepad is used, and come back with the next touch", "hide_buttons", true);
         sliderRow(pg, "CURSOR SPEED", "How fast the gamepad stick and the touchpad move the cursor", "cursor_speed", new int[]{50, 75, 100, 125, 150, 175, 200, 250, 300}, 100);

@@ -699,6 +699,13 @@ int32_t onInput(android_app*, AInputEvent* ev)
 				input::onPadAxes(ax(AMOTION_EVENT_AXIS_X), ax(AMOTION_EVENT_AXIS_Y), rx, ry, lt, rt_, ax(AMOTION_EVENT_AXIS_HAT_X), ax(AMOTION_EVENT_AXIS_HAT_Y));
 				return 1;
 			}
+			if (src == AINPUT_SOURCE_MOUSE_RELATIVE)
+			{
+				// a captured mouse: x/y are the motion since the last event
+				input::onMouseRel(act, AMotionEvent_getX(ev, 0), AMotionEvent_getY(ev, 0), AMotionEvent_getButtonState(ev), AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_VSCROLL, 0));
+				if (input::takeKeyboardToggle()) { rt::log("keyboard: button clicked"); toggleKeyboard(gApp); }
+				return 1;
+			}
 			if ((src & AINPUT_SOURCE_MOUSE) == AINPUT_SOURCE_MOUSE || AMotionEvent_getToolType(ev, 0) == AMOTION_EVENT_TOOL_TYPE_MOUSE)
 			{
 				{ static bool once = false; if (!once) { once = true; rt::log("input: mouse events: source %x, tool %d, window %dx%d", src, AMotionEvent_getToolType(ev, 0), window ? ANativeWindow_getWidth(window) : 0, window ? ANativeWindow_getHeight(window) : 0); } }

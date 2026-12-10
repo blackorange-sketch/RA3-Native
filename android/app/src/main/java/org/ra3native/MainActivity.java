@@ -96,6 +96,30 @@ public class MainActivity extends NativeActivity {
     public void onWindowFocusChanged(boolean has) {
         super.onWindowFocusChanged(has);
         if (has) { hideSystemUi(); hidePointer(); }   // (back from another app or the keyboard; views added later: the keyboard's text field)
+        if (has && captureMouse()) {
+            final View d = getWindow().getDecorView();
+            d.post(() -> { try { d.requestPointerCapture(); } catch (Exception ignored) {} });
+        }
+    }
+    // Mouse capture (launcher: Controls → MOUSE CAPTURE): the game takes the mouse, the system cursor goes away and the
+    // game's own cursor follows the mouse's motion. AUTO: in Samsung DeX or on an external screen, where the system
+    // cursor stayed over the game and drifted from the game's (#20). The capture ends when the game loses focus.
+    private boolean captureMouse() {
+        int mode = getSharedPreferences("launcher", MODE_PRIVATE).getInt("mouse_capture", 0);
+        if (mode == 1) return true;
+        if (mode == 2) return false;
+        try {
+            @SuppressWarnings("deprecation")
+            android.view.Display dsp = android.os.Build.VERSION.SDK_INT >= 30 ? getDisplay() : getWindowManager().getDefaultDisplay();
+            if (dsp != null && dsp.getDisplayId() != android.view.Display.DEFAULT_DISPLAY) return true;
+        } catch (Throwable ignored) {}
+        try {
+            android.content.res.Configuration c = getResources().getConfiguration();
+            int v = c.getClass().getField("semDesktopModeEnabled").getInt(c);
+            int on = c.getClass().getField("SEM_DESKTOP_MODE_ENABLED").getInt(null);
+            if (v == on) return true;
+        } catch (Throwable ignored) {}
+        return false;
     }
     private android.net.wifi.WifiManager.MulticastLock multicastLock;
     private boolean shown;
