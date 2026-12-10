@@ -28,6 +28,7 @@ public class MainActivity extends NativeActivity {
         super.onCreate(b);
         hideSystemUi();
         hidePointer();
+        getWindow().getDecorView().addOnLayoutChangeListener((v, l, t, r, b2, ol, ot, or, ob) -> sendViewSize());
         // Wi-Fi drops broadcast/multicast packets unless a multicast lock is held: LAN games find each other by broadcast
         try {
             android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
@@ -96,6 +97,7 @@ public class MainActivity extends NativeActivity {
     public void onWindowFocusChanged(boolean has) {
         super.onWindowFocusChanged(has);
         if (has) { hideSystemUi(); hidePointer(); }   // (back from another app or the keyboard; views added later: the keyboard's text field)
+        if (has) getWindow().getDecorView().post(this::sendViewSize);
         if (has && captureMouse()) {
             final View d = getWindow().getDecorView();
             d.post(() -> { try { d.requestPointerCapture(); } catch (Exception ignored) {} });
@@ -128,6 +130,12 @@ public class MainActivity extends NativeActivity {
     // registered from native code (RegisterNatives)
     public static native void nativeChar(int codeUnit);
     public static native void nativeKey(int androidKey, boolean down);
+    public static native void nativeViewSize(int w, int h);
+    // the size that touch and mouse coordinates come in: the native side compares it with the picture's surface
+    private void sendViewSize() {
+        View d = getWindow().getDecorView();
+        if (d.getWidth() > 0) { try { nativeViewSize(d.getWidth(), d.getHeight()); } catch (Throwable ignored) {} }   // (before the natives are registered)
+    }
 
     public void toggleKeyboard() {
         runOnUiThread(new Runnable() {

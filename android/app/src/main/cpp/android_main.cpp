@@ -137,14 +137,15 @@ void startPicking()
 // Soft keyboard: MainActivity (Java) owns an invisible EditText and forwards typed characters through these natives.
 void jniChar(JNIEnv*, jclass, jint cu) { input::onChar((unsigned)cu); }
 void jniKey(JNIEnv*, jclass, jint k, jboolean down) { input::onKey(down, k, 0); }
+void jniViewSize(JNIEnv*, jclass, jint w, jint h) { input::setEventSpace(w, h); }
 
 void registerNatives(android_app* app)
 {
 	JNIEnv* env = nullptr;
 	app->activity->vm->AttachCurrentThread(&env, nullptr);
 	jclass cls = env->GetObjectClass(app->activity->clazz);
-	static const JNINativeMethod m[] = {{"nativeChar", "(I)V", (void*)jniChar}, {"nativeKey", "(IZ)V", (void*)jniKey}};
-	if (env->RegisterNatives(cls, m, 2) != 0) { env->ExceptionClear(); rt::log("keyboard: RegisterNatives failed"); }
+	static const JNINativeMethod m[] = {{"nativeChar", "(I)V", (void*)jniChar}, {"nativeKey", "(IZ)V", (void*)jniKey}, {"nativeViewSize", "(II)V", (void*)jniViewSize}};
+	if (env->RegisterNatives(cls, m, 3) != 0) { env->ExceptionClear(); rt::log("keyboard: RegisterNatives failed"); }
 	app->activity->vm->DetachCurrentThread();
 }
 

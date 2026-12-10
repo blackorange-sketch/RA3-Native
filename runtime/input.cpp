@@ -688,6 +688,8 @@ void setBackSize(int w, int h) { bw = w; bh = h; }
 void backSize(int& w, int& h) { w = bw; h = bh; }
 void setView(int x, int y, int w, int h, int backW, int backH) { vx = x; vy = y; vw = w; vh = h; bw = backW; bh = backH; }
 
+std::atomic<int> evW{0}, evH{0};
+void setEventSpace(int w, int h) { evW = w; evH = h; }
 void onMouseRel(int action, float dx, float dy, int buttons, float vscroll)
 {
 	float x, y;
@@ -712,6 +714,17 @@ void onMouse(int action, float x, float y, int buttons, float vscroll)
 	enum { HOVER_EXIT = 10 };
 	if (action == HOVER_EXIT) return;
 	if (!mouseSeen) { mouseSeen = true; log("input: physical mouse"); }
+	{
+		// Mouse coordinates come in the window's size. When the picture's surface has another size (a scaled window, as
+		// DeX may do), bring them to the surface; otherwise (phones: the same size) nothing changes. (#20)
+		int ew = evW, eh = evH;
+		if (ew > 0 && eh > 0 && scrW > 0 && scrH > 0 && (abs(ew - scrW) > 2 || abs(eh - scrH) > 2))
+		{
+			x = x * scrW / ew; y = y * scrH / eh;
+			static int nl = 0;
+			if (nl++ < 3) log("input: mouse coordinates scaled from the window %dx%d to the picture %dx%d", ew, eh, scrW, scrH);
+		}
+	}
 	usedDevice();
 	static int held = 0;          // buttons as of the last event (bit 0 left, 1 right, 2 middle)
 	static bool onHud = false;    // the left button went down on an on-screen button / the keyboard button

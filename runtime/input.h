@@ -26,6 +26,8 @@ bool modActive(int idx);
 // Physical mouse (screen pixels; buttons: bit 0 left, 1 right, 2 middle; vscroll in wheel notches), AMOTION_EVENT_ACTION_*.
 void onMouse(int action, float x, float y, int buttons, float vscroll);
 // a captured mouse (Android pointer capture, on in DeX / on an external screen): relative motion moves the game's cursor
+// the size of the window that touch and mouse coordinates come in (the activity's view); see onMouse
+void setEventSpace(int w, int h);
 void onMouseRel(int action, float dx, float dy, int buttons, float vscroll);
 // Gamepad: a button (AKEYCODE_BUTTON_*, d-pad) and the axes (sticks -1..1, triggers 0..1, hat -1..1).
 void onPadKey(bool down, int androidKey);
