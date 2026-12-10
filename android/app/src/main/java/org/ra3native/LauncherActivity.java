@@ -80,6 +80,69 @@ public class LauncherActivity extends Activity {
         gamePath = prefs.getString("gamepath", "");
         if (gamePath.isEmpty()) gamePath = readText(new File(getFilesDir(), "gamepath.txt")).trim();
         buildUi();
+        checkUpdate();
+    }
+
+    // At the start: is there a newer stable release on GitHub? (SYSTEM > CHECK FOR UPDATES; test builds do not ask.)
+    // Silent when offline or GitHub does not answer; at most every 6 hours, and a skipped version is not offered again.
+    void checkUpdate() {
+        final String cur = BuildConfig.VERSION_NAME;
+        if (!prefs.getBoolean("update_check", true) || !cur.matches("\\d+(\\.\\d+){1,2}")) return;
+        if (System.currentTimeMillis() - prefs.getLong("update_checked_at", 0) < 6 * 3600 * 1000L) return;
+        new Thread(() -> {
+            try {
+                java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL("https://api.github.com/repos/blackorange-sketch/RA3-Native/releases/latest").openConnection();
+                c.setConnectTimeout(5000);
+                c.setReadTimeout(5000);
+                c.setRequestProperty("Accept", "application/vnd.github+json");
+                if (c.getResponseCode() != 200) return;
+                StringBuilder sb = new StringBuilder();
+                try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(c.getInputStream(), "UTF-8"))) {
+                    String line;
+                    while ((line = r.readLine()) != null) sb.append(line).append('\n');
+                }
+                org.json.JSONObject o = new org.json.JSONObject(sb.toString());
+                String tag = o.optString("tag_name", "");
+                String v = tag.startsWith("v") ? tag.substring(1) : tag;
+                String url = o.optString("html_url", "https://github.com/blackorange-sketch/RA3-Native/releases/latest");
+                String notes = o.optString("body", "");
+                prefs.edit().putLong("update_checked_at", System.currentTimeMillis()).apply();
+                if (!newerVersion(v, cur) || v.equals(prefs.getString("update_skip", ""))) return;
+                runOnUiThread(() -> showUpdate(v, cur, url, notes));
+            } catch (Exception ignored) {}
+        }, "update-check").start();
+    }
+
+    static boolean newerVersion(String a, String b) {
+        String[] x = a.split("[.-]"), y = b.split("[.-]");
+        for (int i = 0; i < 3; i++) {
+            int p = 0, q = 0;
+            try { if (i < x.length) p = Integer.parseInt(x[i]); } catch (NumberFormatException e) { return false; }
+            try { if (i < y.length) q = Integer.parseInt(y[i]); } catch (NumberFormatException e) { return false; }
+            if (p != q) return p > q;
+        }
+        return false;
+    }
+
+    void showUpdate(String v, String cur, String url, String notes) {
+        if (isFinishing() || isDestroyed()) return;
+        // the first lines of the release notes, without the Markdown marks
+        StringBuilder brief = new StringBuilder();
+        int lines = 0;
+        for (String l : notes.split("\n")) {
+            String t = l.replaceAll("[#*`_>|]", "").replaceAll("\\[([^\\]]*)\\]\\([^)]*\\)", "$1").trim();
+            if (t.isEmpty() || t.startsWith("---")) continue;
+            if (t.startsWith("- ")) t = "•  " + t.substring(2);
+            brief.append(t).append('\n');
+            if (++lines >= 8) break;
+        }
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Update available: v" + v)
+                .setMessage("You have v" + cur + ".\n\n" + brief.toString().trim())
+                .setPositiveButton("DOWNLOAD", (d, w) -> { try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); } catch (Exception ignored) {} })
+                .setNeutralButton("SKIP THIS VERSION", (d, w) -> prefs.edit().putString("update_skip", v).apply())
+                .setNegativeButton("LATER", null)
+                .show();
     }
 
     @Override
@@ -262,6 +325,7 @@ public class LauncherActivity extends Activity {
 
         // SYSTEM
         pg = tabPages[3]; curReset = resetters.get(3);
+        toggleRow(pg, "CHECK FOR UPDATES", "At the start, looks for a new stable version on GitHub and offers to download it", "update_check", true);
         toggleRow(pg, "LOG FILE", "Writes /sdcard/" + (BuildConfig.STEAM ? "ra3_native_steam.log" : "ra3_native.log") + " for bug reports", "log", logDefault());
 
         for (int i = 0; i < TABS.length; i++) if (!resetters.get(i).isEmpty()) resetButton(tabPages[i], i);
