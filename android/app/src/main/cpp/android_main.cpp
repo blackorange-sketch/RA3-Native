@@ -704,8 +704,11 @@ int32_t onInput(android_app*, AInputEvent* ev)
 			}
 			if (src == AINPUT_SOURCE_MOUSE_RELATIVE)
 			{
-				// a captured mouse: x/y are the motion since the last event
-				input::onMouseRel(act, AMotionEvent_getX(ev, 0), AMotionEvent_getY(ev, 0), AMotionEvent_getButtonState(ev), AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_VSCROLL, 0));
+				// a captured mouse: x/y are the motion since the last sample; the samples batched into this event
+				// (a fast mouse has several per frame) are in its history and count too
+				float dx = AMotionEvent_getX(ev, 0), dy = AMotionEvent_getY(ev, 0);
+				for (size_t i = 0, n = AMotionEvent_getHistorySize(ev); i < n; i++) { dx += AMotionEvent_getHistoricalX(ev, 0, i); dy += AMotionEvent_getHistoricalY(ev, 0, i); }
+				input::onMouseRel(act, dx, dy, AMotionEvent_getButtonState(ev), AMotionEvent_getAxisValue(ev, AMOTION_EVENT_AXIS_VSCROLL, 0));
 				if (input::takeKeyboardToggle()) { rt::log("keyboard: button clicked"); toggleKeyboard(gApp); }
 				return 1;
 			}

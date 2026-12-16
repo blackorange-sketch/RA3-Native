@@ -261,6 +261,7 @@ float cSX = -1, cSY = -1;          // screen pixels
 bool cursorShown = false;
 int touchMode = 0;                 // launcher: 0 gestures, 1 touchpad (the finger moves a cursor, like on a laptop)
 int cursorSpeed = 100;             // launcher: cursor speed of the stick and the touchpad, percent
+int mouseSpeed = 100;              // launcher: how fast a captured mouse moves the cursor, percent
 int padPanSpeed = 100;             // launcher: how fast the stick scrolls the map, percent
 int padStick[2] = {1, 2};
 bool hideButtons = true;           // launcher: the on-screen buttons hide while a mouse / gamepad is used, come back on a touch
@@ -699,11 +700,14 @@ void onMouseRel(int action, float dx, float dy, int buttons, float vscroll)
 		if (!started)
 		{
 			started = true;
-			log("input: mouse captured (relative motion, no system cursor)");
+			log("input: mouse captured (relative motion, no system cursor), speed %d%%", mouseSpeed);
 			if (!cursorShown) { cSX = scrW * 0.5f; cSY = scrH * 0.5f; }
 		}
-		cSX = std::max(0.f, std::min((float)(scrW - 1), cSX + dx));
-		cSY = std::max(0.f, std::min((float)(scrH - 1), cSY + dy));
+		// Android gives a captured mouse's raw counts, without the system's speed-up: 1:1 was slow (#20). 100% is 1.5
+		// pixels per count on a 1080-line screen, more on a sharper one
+		float g = 1.5f * std::max(1.f, scrH / 1080.f) * mouseSpeed / 100.f;
+		cSX = std::max(0.f, std::min((float)(scrW - 1), cSX + dx * g));
+		cSY = std::max(0.f, std::min((float)(scrH - 1), cSY + dy * g));
 		x = cSX; y = cSY;
 	}
 	onMouse(action, x, y, buttons, vscroll);
@@ -809,6 +813,7 @@ bool setOption(const std::string& k, const std::string& v)
 	auto stick = [](const std::string& s) { return s == "none" ? 0 : s == "pan" ? 1 : s == "cursor" ? 2 : s == "rotate" ? 3 : -1; };
 	if (k == "touch_mode") touchMode = v == "1" ? 1 : 0;
 	else if (k == "cursor_speed") { int pc = atoi(v.c_str()); if (pc >= 25 && pc <= 400) cursorSpeed = pc; }
+	else if (k == "mouse_speed") { int pc = atoi(v.c_str()); if (pc >= 25 && pc <= 400) mouseSpeed = pc; }
 	else if (k == "pad_pan_speed") { int pc = atoi(v.c_str()); if (pc >= 25 && pc <= 400) padPanSpeed = pc; }
 	else if (k == "pad_ls") { int r = stick(v); if (r >= 0) padStick[0] = r; }
 	else if (k == "pad_rs") { int r = stick(v); if (r >= 0) padStick[1] = r; }

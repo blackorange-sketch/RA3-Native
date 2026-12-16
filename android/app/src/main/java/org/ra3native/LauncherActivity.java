@@ -299,6 +299,7 @@ public class LauncherActivity extends Activity {
                 "touch_mode", new String[]{"GESTURES", "TOUCHPAD"}, new int[]{0, 1}, 0);
         listRow(pg, "MOUSE CAPTURE", "The game takes the mouse: no system cursor, the game's cursor follows the mouse. AUTO: in Samsung DeX or on an external screen. Switch apps with Alt+Tab or the taskbar while it is on",
                 "mouse_capture", new String[]{"AUTO", "ON", "OFF"}, new int[]{0, 1, 2}, 0);
+        sliderRow(pg, "MOUSE SPEED", "How fast a captured mouse moves the cursor (without the capture the system sets it)", "mouse_speed", new int[]{25, 50, 75, 100, 125, 150, 175, 200, 250, 300, 400}, 100);
         toggleRow(pg, "BUTTON VIBRATION", "A short buzz when an on-screen button is pressed", "button_haptics", true);
         toggleRow(pg, "HIDE BUTTONS WITH MOUSE / GAMEPAD", "The on-screen buttons hide while a mouse or gamepad is used, and come back with the next touch", "hide_buttons", true);
         sliderRow(pg, "CURSOR SPEED", "How fast the gamepad stick and the touchpad move the cursor", "cursor_speed", new int[]{50, 75, 100, 125, 150, 175, 200, 250, 300}, 100);
@@ -1180,6 +1181,7 @@ public class LauncherActivity extends Activity {
         cfg.append("pan_invert=").append(prefs.getBoolean("pan_invert", false) ? 1 : 0).append('\n');
         cfg.append("touch_mode=").append(prefs.getInt("touch_mode", 0)).append('\n');
         cfg.append("cursor_speed=").append(prefs.getInt("cursor_speed", 100)).append('\n');
+        cfg.append("mouse_speed=").append(prefs.getInt("mouse_speed", 100)).append('\n');
         cfg.append("pad_pan_speed=").append(prefs.getInt("pad_pan_speed", 100)).append('\n');
         for (int i = 0; i < GamepadEditor.KEYS.length; i++)
             cfg.append("pad_").append(GamepadEditor.KEYS[i]).append('=').append(prefs.getString("pad_" + GamepadEditor.KEYS[i], GamepadEditor.DEFAULTS[i])).append('\n');
