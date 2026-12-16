@@ -395,7 +395,7 @@ static void noteWait(CPU* c, const char* what, uint32_t ms)
 // so it makes 30.3 frames a second (a log: the game finishes a frame every 33.00 ms). A 60 Hz screen shows 30:
 // the extra frames pile up in the swapchain until the queue blocks, and the frames come out uneven. At the first
 // SleepEx of each wait the limiter thread waits until one period (33.333 ms) after the last frame it let go; the
-// limiter's own check then passes. If the game skips its wait on many frames (a limiter that catches up on its
+// limiter's own check then passes. If the game skips its wait on many frames while it holds others (a limiter that catches up on its
 // own schedule), holding would only make it burst: the hold turns itself off.
 static int64_t limNs() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 static int64_t gHoldRelease = 0, gHoldLastExit = 0;
@@ -432,7 +432,9 @@ void limiterFrameDone()
 	if (frames == 300)
 	{
 		log("pacing: the game's limiter held to %.3f ms in %d of 300 frames, %d frames did not wait", (gFps60 ? 16666667 : 33333333) / 1e6, held, noWait);
-		if (noWait > 90) { gHoldOff = true; log("pacing: the limiter skips its wait too often, holding turned off"); }
+		// judged only where the limiter waits at all (a battle): menus, videos and loads do not call it, and the
+		// first log turned the hold off in the menu (2 of 300 frames held)
+		if (held >= 100 && noWait > 90) { gHoldOff = true; log("pacing: the limiter skips its wait too often, holding turned off"); }
 		frames = noWait = held = 0;
 	}
 }
