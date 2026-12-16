@@ -705,9 +705,9 @@ void onMouseRel(int action, float dx, float dy, int buttons, float vscroll)
 		}
 		// Android gives a captured mouse's raw counts, without the system's speed-up: 1:1 was slow (#20). 100% is 1.5
 		// pixels per count on a 1080-line screen, more on a sharper one
-		float g = 1.5f * std::max(1.f, scrH / 1080.f) * mouseSpeed / 100.f;
-		cSX = std::max(0.f, std::min((float)(scrW - 1), cSX + dx * g));
-		cSY = std::max(0.f, std::min((float)(scrH - 1), cSY + dy * g));
+		float gain = 1.5f * std::max(1.f, scrH / 1080.f) * mouseSpeed / 100.f;
+		cSX = std::max(0.f, std::min((float)(scrW - 1), cSX + dx * gain));
+		cSY = std::max(0.f, std::min((float)(scrH - 1), cSY + dy * gain));
 		x = cSX; y = cSY;
 	}
 	onMouse(action, x, y, buttons, vscroll);
