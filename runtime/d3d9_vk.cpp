@@ -1603,6 +1603,9 @@ VkPipeline blitPipeline(VkFormat fmt, int kind = 0)
 	std::string upFs;
 	if (kind == 4) upFs = "#version 450\nlayout(push_constant) uniform P { vec4 r; vec4 l; };\nlayout(set = 0, binding = 0) uniform sampler2D s;\n"
 		"layout(location = 0) in vec2 uv;\nvoid main() { gl_FragDepth = textureLod(s, uv, 0.0).r; }\n";   // kind 4: a depth buffer resized
+	else if (kind == 6) upFs = std::string("#version 450\nlayout(push_constant) uniform P { vec4 r; vec4 l; };\nlayout(set = 0, binding = 0) uniform sampler2D s;\n"
+		"layout(location = 0) in vec2 uv;\nlayout(location = 0) out vec4 o;\nvec3 T(vec2 p) { return textureLod(s, p, 0.0).rgb; }\n"
+		"void main() {\n  vec2 rcp = l.zw;\n  float a = textureLod(s, uv, 0.0).a;\n") + ui::kFxaaMain + "}\n";   // kind 6: FXAA
 	else if (kind == 5) upFs = "#version 450\nlayout(push_constant) uniform P { vec4 r; vec4 l; };\nlayout(set = 0, binding = 0) uniform sampler2D s;\n"
 		"layout(location = 0) in vec2 uv;\nlayout(location = 0) out vec4 o;\nvoid main() { vec4 c = textureLod(s, uv, 0.0); o = vec4(pow(max(c.rgb, vec3(0.0)), vec3(l.z)), c.a); }\n";   // kind 5: the game's Brightness
 	else if (kind) upFs = up::vkFs(kind == 1 ? up::sgsrBody() : kind == 2 ? up::easuBody() : up::rcasBody());
@@ -1809,6 +1812,33 @@ VTex* upDepth(VTex* lo, uint32_t w, uint32_t h)
 
 // The frame's interface begins (or the frame ends without one): the 3D picture upscaled into the full-size back buffer
 // (the launcher's upscaler: SGSR, FSR's EASU + RCAS, or bilinear); the rest of the frame draws at full size
+// FXAA (launcher option) on `src`, into a picture of its size; null when off or failed
+VTex* fxaaInto(VTex* src)
+{
+	static VTex* fx = nullptr;
+	if (!src) return nullptr;
+	if (fx && (fx->w != src->w || fx->h != src->h)) { destroyTex(fx); fx = nullptr; }
+	if (!fx) { Fmt f; f.vk = VK_FORMAT_R8G8B8A8_UNORM; fx = createTex(src->w, src->h, 1, 1, 1, false, false, f, true, VkComponentMapping{}); }
+	int32_t r[4] = {0, 0, (int32_t)src->w, (int32_t)src->h};
+	if (!fx || !blitTo(src, 0, r, fx, 0, 0, r, true, 6, 1.f / src->w, 1.f / src->h)) return nullptr;
+	static int n = 0;
+	if (n++ < 1) log("vulkan: FXAA on (the 3D %ux%u, before the interface)", src->w, src->h);
+	return fx;
+}
+// The full-size 3D (no scaled 3D) gets FXAA once a frame when it is done: at the first interface or video draw, or at
+// the present of a frame without one. Not in menus (no 3D).
+uint32_t gFxaaSerial = ~0u;
+void fxaaFull()
+{
+	if (!rt::config.fxaa || gSS < 1.f || gFxaaSerial == gSerial || gUiWorldDraws == 0 || !gBack) return;
+	gFxaaSerial = gSerial;
+	endPass();
+	if (gBack->pendClr) flushClear(gBack);
+	VTex* fx = fxaaInto(readOf(gBack));
+	if (!fx) return;
+	int32_t r[4] = {0, 0, (int32_t)backW, (int32_t)backH};
+	blitTo(fx, 0, r, gBack, 0, 0, r, false);
+}
 void enterUiPhase()
 {
 	if (uiPhase() || !gBackLow || !gBack) return;
@@ -1816,6 +1846,7 @@ void enterUiPhase()
 	endPass();
 	if (gBackLow->pendClr) flushClear(gBackLow);
 	VTex* src = readOf(gBackLow);
+	if (rt::config.fxaa && gUiWorldDraws > 0) { if (VTex* fx = fxaaInto(src)) src = fx; }   // FXAA at the 3D's own size, then upscaled
 	int32_t sr[4] = {0, 0, (int32_t)src->w, (int32_t)src->h}, dr[4] = {0, 0, (int32_t)backW, (int32_t)backH};
 	int mode = rt::config.upscaler;
 	bool done = false;
@@ -2356,6 +2387,7 @@ void draw(const DrawCall& dc)
 	if (dev.rs[7] && !gUiNested) gUiWorldDraws++;
 	if (!gUiNested) { if (vs->hash == kAptVs) gAptDraws++; else if (vs->hash == kVideoVs) gVideoDraws++; }
 	if (!gUiNested && gSS < 1.f && (vs->hash == kAptVs || vs->hash == kVideoVs) && isBack(dev.rt0) && !uiPhase()) { flushBatch(); enterUiPhase(); }
+	if (!gUiNested && rt::config.fxaa && gSS >= 1.f && gFxaaSerial != gSerial && (vs->hash == kAptVs || vs->hash == kVideoVs) && isBack(dev.rt0)) { flushBatch(); fxaaFull(); }
 	if (gBat.open)
 	{
 		if (!dc.upVerts && !gUiNested && batchAppend(dc))
@@ -3017,6 +3049,7 @@ bool present(int sw, int sh)
 	uint32_t gen = 0;
 	if (vkb::rebuildPending()) cq::waitIdle();   // the old swapchain's images may still be in queued commands
 	enterUiPhase();   // (a frame without an interface: its 3D upscaled now)
+	fxaaFull();
 	bool have = vkb::acquire(F->acq, idx, img, ext, fmt, gen);
 	// pre-rotation: the screen image is the landscape picture turned; rectangles move by the Android guide's table
 	const int rot = have ? vkb::rotation() : 0;

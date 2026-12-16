@@ -817,6 +817,7 @@ void android_main(android_app* app)
 			else if (k == "device") rt::log("launcher: phone state at start: %s", v.c_str());
 			else if (k == "fast_shaders") rt::config.fastShaders = v == "1";
 			else if (k == "render_scale") { int s = atoi(v.c_str()); rt::config.renderScale = s == -1 ? -1 : s >= 25 && s <= 100 ? s : 0; }
+			else if (k == "fxaa") rt::config.fxaa = atoi(v.c_str()) != 0;
 			else if (k == "upscaler") { int u = atoi(v.c_str()); rt::config.upscaler = u >= 0 && u <= 2 ? u : 1; }
 			else if (k == "wide_screen") rt::config.wideScreen = v == "1";
 			else if (k == "button_size") { int pc = atoi(v.c_str()); if (pc >= 50 && pc <= 300) rt::config.buttonSize = pc; }

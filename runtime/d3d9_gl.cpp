@@ -1715,6 +1715,8 @@ static void batchStat(const DrawCall& dc)
 	}
 }
 
+static uint32_t gFxaaFrame = ~0u;   // the frame whose back buffer got FXAA (fxaaGL)
+static void fxaaGL();
 static void drawImpl(const DrawCall& dc)
 {
 	// one producer lock for the whole draw: its ~20-40 queued GL calls then take the (recursive) lock with a plain
@@ -1742,6 +1744,7 @@ static void drawImpl(const DrawCall& dc)
 		if (gBatchMerged) log("batch: %.0f draws/frame, %.0f of them merged into the draw before", gBatchDraws / 900.0, gBatchMerged / 900.0);
 		gBatchFrame0 = gFrameNo; gBatchDraws = gBatchMerged = 0;
 	}
+	if (rt::config.fxaa && !gUiNested && (vs->hash == kAptVs || vs->hash == kVideoVs) && isBack(dev.rt0) && gFxaaFrame != gFrameNo) fxaaGL();
 	if (batchAppend(dc)) { if (dev.rs[7] && !gUiNested) gUiWorldDraws++; gDrawsThisFrame++; gPassDraws++; return; }
 	const int instReg = batchEligible(dc);
 	uint64_t t0 = profNow();
@@ -2520,6 +2523,66 @@ static void gammaPassGL(float p)
 	gTexBindDirty = true;
 	gFboDirty = true;
 }
+// FXAA (launcher option) on the back buffer once a frame, when its 3D is done: at the first interface or video draw,
+// or at the present of a frame without one. Copied out, drawn back through the filter. Not in menus (no 3D).
+static void fxaaGL()
+{
+	if (!rt::config.fxaa || gFxaaFrame == gFrameNo || ui::gUiWorldDraws == 0 || !backW || !backH) return;
+	gFxaaFrame = gFrameNo;
+	static GLuint prog = 0, tex = 0, fbo = 0;
+	static GLint locT = -1, locR = -1;
+	static uint32_t tw = 0, th = 0;
+	static bool failed = false;
+	if (failed) return;
+	if (!prog)
+	{
+		std::string fs = std::string("#version 300 es\nprecision highp float;\nin vec2 uv;\nuniform sampler2D t;\nuniform vec2 rcp;\nout vec4 o;\n"
+			"vec3 T(vec2 p) { return textureLod(t, p, 0.0).rgb; }\nvoid main() {\n  float a = textureLod(t, uv, 0.0).a;\n") + ui::kFxaaMain + "}\n";
+		GLuint v = compileStage(GL_VERTEX_SHADER, kBlitVsKeep, "fxaa vs"), f = compileStage(GL_FRAGMENT_SHADER, fs, "fxaa fs");
+		if (!v || !f) { failed = true; log("GL: FXAA shader failed"); return; }
+		prog = glCreateProgram();
+		glAttachShader(prog, v);
+		glAttachShader(prog, f);
+		glLinkProgram(prog);
+		locT = glGetUniformLocation(prog, "t");
+		locR = glGetUniformLocation(prog, "rcp");
+		log("GL: FXAA on (the 3D, before the interface)");
+	}
+	if (!tex || tw != backW || th != backH)
+	{
+		if (!tex) { glGenTextures(1, &tex); glGenFramebuffers(1, &fbo); }
+		glBindTexture(GL_TEXTURE_2D, tex);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)backW, (GLsizei)backH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+		tw = backW; th = backH;
+	}
+	invalidateGlState();
+	glDisable(GL_SCISSOR_TEST); glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND); glDisable(GL_CULL_FACE); glDisable(GL_STENCIL_TEST);
+	glColorMask(1, 1, 1, 1);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, gBackFbo);
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+	glBlitFramebuffer(0, 0, (GLint)backW, (GLint)backH, 0, 0, (GLint)backW, (GLint)backH, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	glBindFramebuffer(GL_FRAMEBUFFER, gBackFbo);
+	glViewport(0, 0, (GLsizei)backW, (GLsizei)backH);
+	glUseProgram(prog);
+	glBindVertexArray(gVao);
+	for (int loc = 0; loc < 16; loc++) glDisableVertexAttribArray(loc);
+	glActiveTexture(GL_TEXTURE0);
+	glBindSampler(0, 0);
+	glBindTexture(GL_TEXTURE_2D, tex);
+	glUniform1i(locT, 0);
+	glUniform2f(locR, 1.f / backW, 1.f / backH);
+	glDrawArrays(GL_TRIANGLES, 0, 3);
+	invalidateGlState();
+	invalidateAttribCache();
+	gTexBindDirty = true;
+	gFboDirty = true;
+}
 static void presentImpl()
 {
 	{ static int n = 0; if (n++ < 5) log("GL: present on tid %d ctx %p", (int)gettid(), (void*)eglGetCurrentContext()); }
@@ -2538,6 +2601,7 @@ static void presentImpl()
 			if (rec::active()) rec::q(inv); else inv();
 		}
 	}
+	fxaaGL();   // (a frame without an interface)
 	{
 		float gp = ui::brightnessPow();
 		if (gp != 1.f) gammaPassGL(gp);

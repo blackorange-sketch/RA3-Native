@@ -23,7 +23,10 @@ void uiEndFrame(uint32_t frameNo);
 // the game's Brightness option (Options.ini, 0-100, 50 the default) as the exponent for the picture (1: unchanged).
 // On a PC the game sets a display gamma ramp for it, only in full screen; we run it windowed (-win), so the
 // renderers apply it to the picture they show. Cheap: the file is looked at about once a second.
-float brightnessPow();   // after a presented frame: this frame's panels become the touch mapping
+float brightnessPow();
+// FXAA (edges found by luma contrast, blended along them): the body of main(), given vec3 T(vec2) sampling the
+// picture (linear filtering), `uv`, `rcp` (1 / size) and the centre's alpha `a`; it writes vec4 `o`
+extern const char* const kFxaaMain;   // after a presented frame: this frame's panels become the touch mapping
 // Wide screen, once per presented frame (before uiEndFrame): a battle is showing (no side bars), and outside a
 // battle whether the bars beside the 16:9 menu are blurred (menus) or black (loading screens, videos)
 void sideBars(bool& inGame, bool& blur);

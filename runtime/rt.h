@@ -34,6 +34,7 @@ struct Config
 	float uiScale = 1.f;                 // in-game interface size (HUD panels in the screen corners)
 	bool fastShaders = false;
 	int renderScale = 0;                 // launcher: the game's resolution as % of the screen height (0: the game's own setting)
+	bool fxaa = false;                   // launcher: FXAA on the 3D picture before the interface is drawn
 	int upscaler = 1;                    // launcher: the picture onto the screen with 0 bilinear, 1 SGSR 1, 2 FSR 1 (upscale.h)
 	float sceneScale = 1.f;              // Vulkan: the 3D drawn at this share of the resolution, the interface at full size
 	uint32_t renderW = 0, renderH = 0;   // the resolution renderScale put in the profiles (also offered in the mode list)

@@ -60,6 +60,19 @@ std::vector<UiRect> gUiPops;     // tooltip boxes scaled this frame (unscaled co
 bool gUiMenu = false;      // a big window covers the battle this frame
 bool gUiNested = false;     // drawing a rebuilt interface draw (no second analysis)
 uint32_t gUiWorldDraws = 0;
+const char* const kFxaaMain =
+	"  const vec3 L = vec3(0.299, 0.587, 0.114);\n"
+	"  vec3 M = T(uv), NW = T(uv + vec2(-1.0, -1.0) * rcp), NE = T(uv + vec2(1.0, -1.0) * rcp), SW = T(uv + vec2(-1.0, 1.0) * rcp), SE = T(uv + vec2(1.0, 1.0) * rcp);\n"
+	"  float lM = dot(M, L), lNW = dot(NW, L), lNE = dot(NE, L), lSW = dot(SW, L), lSE = dot(SE, L);\n"
+	"  float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE))), lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));\n"
+	"  if (lMax - lMin < max(0.0312, lMax * 0.125)) { o = vec4(M, a); return; }\n"
+	"  vec2 d = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));\n"
+	"  float red = max((lNW + lNE + lSW + lSE) * 0.03125, 0.0078125);\n"
+	"  d = clamp(d / (min(abs(d.x), abs(d.y)) + red), vec2(-8.0), vec2(8.0)) * rcp;\n"
+	"  vec3 A = 0.5 * (T(uv - d * (1.0 / 6.0)) + T(uv + d * (1.0 / 6.0)));\n"
+	"  vec3 B = A * 0.5 + 0.25 * (T(uv - d * 0.5) + T(uv + d * 0.5));\n"
+	"  float lB = dot(B, L);\n"
+	"  o = vec4((lB < lMin || lB > lMax) ? A : B, a);\n";
 float brightnessPow()
 {
 	static float p = 1.f;
