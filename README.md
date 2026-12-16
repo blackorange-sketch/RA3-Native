@@ -151,6 +151,10 @@ The phone's volume keys keep working, and the screen stays on while the game run
 | Camera rotation | 300% | How fast a two-finger drag turns the camera (100–1000%) |
 | Drag the map | off | The spot you touch stays under your finger, like a map app or a mobile strategy game (a quick swipe is finished after you let go); off: the camera moves the way you swipe, like the mouse in the game |
 | Wide screen | off | Battles fill the whole screen instead of 16:9 and show more of the map; the on-screen buttons move to one row at the top centre. Menus stay 16:9 with blurred sides. The game's resolution list offers sizes in your screen's shape |
+| Mouse capture | Auto | The game takes the mouse, so there is only the game's own cursor. Auto: in Samsung DeX or on an external screen |
+| Mouse speed | 100% | How fast a captured mouse moves the cursor (25–400%) |
+| Frame pacing | on | Every frame stays on the screen for the same time: steadier motion at 30 FPS |
+| Anti-aliasing (FXAA) | off | Smooths the jagged edges of the 3D; the interface stays sharp |
 | Fast shaders | off | Lower precision in pixel shaders: faster on Mali and weaker GPUs, occasional visual glitches |
 
 ## Performance
