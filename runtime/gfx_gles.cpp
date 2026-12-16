@@ -404,7 +404,7 @@ static Pending pend[16];
 static int64_t offs = 0, lastWant = 0, refresh = 0, phase = 0;
 static uint64_t shown = 0, missed = 0, sinceGrow = 0, gotEarliest = 0;
 static int64_t lastActual = 0, lastActualWant = 0, sumGap = 0, worstGap = 0, minHeld = INT64_MAX;
-static uint64_t gaps = 0, evenGaps = 0;
+static uint64_t gaps = 0, evenGaps = 0, stalls = 0;
 static bool displayStats = false;
 
 int64_t takePresentTime(uint64_t id)
@@ -444,14 +444,21 @@ void notePresented(uint64_t id, int64_t actual, int64_t earliest)
 	if (lastActual)
 	{
 		int64_t g = actual - lastActual;
-		gaps++; sumGap += g; worstGap = std::max(worstGap, g);
-		if (std::llabs(g - P) < 2000000) evenGaps++;
-		// late against the cadence: the asked times were one period apart, the screen times more
+		// a gap of more than 3 periods is the game stalling (loading, a hitch): no delay can hide it, and it would
+		// spoil the evenness of the play around it
+		if (g > 3 * P) stalls++;
+		else
+		{
+			gaps++; sumGap += g; worstGap = std::max(worstGap, g);
+			if (std::llabs(g - P) < 2000000) evenGaps++;
+		}
+		// late against the cadence: the asked times were one period apart, the screen times up to two refreshes more.
+		// A longer gap is the game itself, not a near miss; growing for it only adds delay.
 		int64_t asked = p.want - lastActualWant;
-		if (std::llabs(asked - P) < R / 2 && g > P + R / 2 && g < 4 * P)
+		if (std::llabs(asked - P) < R / 2 && g > P + R / 2 && g <= P + 2 * R)
 		{
 			missed++;
-			offs = std::min(offs + (g - P), 2 * P);   // more would wait on swapchain images
+			offs = std::min(offs + R, 2 * P);   // one refresh more; more than 2 periods would wait on swapchain images
 			sinceGrow = 0;
 		}
 	}
@@ -466,18 +473,18 @@ void notePresented(uint64_t id, int64_t actual, int64_t earliest)
 		offs = std::max(P / 3, offs - shrink);
 		minHeld = INT64_MAX;
 	}
-	if (shown % 1800 == 0)
+	if (shown % 900 == 0)
 	{
-		::rt::log("pacing: screen %.0f Hz%s, frames shown %.1f ms after the game finished them, %llu of 1800 late",
+		::rt::log("pacing: screen %.0f Hz%s, frames shown %.1f ms after the game finished them, %llu of 900 late, %llu stalls of the game",
 			refresh > 0 ? 1e9 / refresh : 0.0,
 			refresh > 0 && (std::llabs((P + refresh / 2) / refresh * refresh - P) > 500000) ? " (not a multiple of the game's rate: uneven)" : "",
-			offs / 1e6, (unsigned long long)missed);
-		::rt::log("pacing: frames reach the screen every %.2f ms on average, %.0f%% within 2 ms of %.1f ms, longest %.1f ms%s",
+			offs / 1e6, (unsigned long long)missed, (unsigned long long)stalls);
+		::rt::log("pacing: without the stalls, frames reach the screen every %.2f ms on average, %.0f%% within 2 ms of %.1f ms, longest %.1f ms%s",
 			gaps ? sumGap / 1e6 / gaps : 0.0, gaps ? 100.0 * evenGaps / gaps : 0.0, P / 1e6, worstGap / 1e6,
 			gotEarliest ? "" : " (no earliest times)");
 		::rt::log("pacing: the game finishes a frame every %.2f ms on average, %.0f%% within 1 ms of %.1f ms, %.0f%% slower",
 			doneN ? doneSum / 1e6 / doneN : 0.0, doneN ? 100.0 * doneEven / doneN : 0.0, P / 1e6, doneN ? 100.0 * doneSlow / doneN : 0.0);
-		missed = gaps = evenGaps = 0; sumGap = worstGap = 0; gotEarliest = 0;
+		missed = gaps = evenGaps = stalls = 0; sumGap = worstGap = 0; gotEarliest = 0;
 		doneN = doneEven = doneSlow = 0; doneSum = 0;
 	}
 }
@@ -506,7 +513,7 @@ void noteSwap()
 		worst = std::max<uint64_t>(worst, (uint64_t)d);
 		if (n == 900)
 		{
-			::rt::log("pacing: frames reach the screen every %.2f ms on average, %.0f%% within 2 ms of %.1f ms, longest %.1f ms",
+			::rt::log("pacing: without the stalls, frames reach the screen every %.2f ms on average, %.0f%% within 2 ms of %.1f ms, longest %.1f ms",
 				sum / 1e6 / n, 100.0 * even / n, P / 1e6, worst / 1e6);
 			n = even = sum = worst = 0;
 		}
