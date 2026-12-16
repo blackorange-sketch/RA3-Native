@@ -863,7 +863,6 @@ static bool isMovieFile(const std::string& p)
 static FileObj* fileOf(uint32_t h) { return (FileObj*)getHandle(h, KFile); }
 std::mutex gOptMu;
 std::string gOptPath;
-std::string optionsIniPath() { std::lock_guard<std::mutex> l(gOptMu); return gOptPath; }
 static void openFile(CPU* c, const std::string& winPath, uint32_t access, uint32_t share, uint32_t disp)
 {
 	(void)share;
@@ -1173,3 +1172,4 @@ int waitHandles(const uint32_t* hs, int n, bool all, uint32_t ms)
 	return hit;
 }
 }
+namespace rt { std::string optionsIniPath() { std::lock_guard<std::mutex> l(gOptMu); return gOptPath; } }
