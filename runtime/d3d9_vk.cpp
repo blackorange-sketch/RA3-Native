@@ -17,6 +17,7 @@
 #include "hud.h"
 #include "input.h"
 #include "rt.h"
+#include "gfx.h"
 #include "vkb.h"
 #include "vksh.h"
 #include "upscale.h"
