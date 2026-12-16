@@ -1603,6 +1603,8 @@ VkPipeline blitPipeline(VkFormat fmt, int kind = 0)
 	std::string upFs;
 	if (kind == 4) upFs = "#version 450\nlayout(push_constant) uniform P { vec4 r; vec4 l; };\nlayout(set = 0, binding = 0) uniform sampler2D s;\n"
 		"layout(location = 0) in vec2 uv;\nvoid main() { gl_FragDepth = textureLod(s, uv, 0.0).r; }\n";   // kind 4: a depth buffer resized
+	else if (kind == 5) upFs = "#version 450\nlayout(push_constant) uniform P { vec4 r; vec4 l; };\nlayout(set = 0, binding = 0) uniform sampler2D s;\n"
+		"layout(location = 0) in vec2 uv;\nlayout(location = 0) out vec4 o;\nvoid main() { vec4 c = textureLod(s, uv, 0.0); o = vec4(pow(max(c.rgb, vec3(0.0)), vec3(l.z)), c.a); }\n";   // kind 5: the game's Brightness
 	else if (kind) upFs = up::vkFs(kind == 1 ? up::sgsrBody() : kind == 2 ? up::easuBody() : up::rcasBody());
 	VkShaderModule v = module(vs, true, 0x626c697476ull), f = kind ? module(upFs, false, 0x7570736300ull + kind) : module(fs, false, 0x626c697466ull);
 	VkPipeline p = VK_NULL_HANDLE;
@@ -3087,6 +3089,18 @@ bool present(int sw, int sh)
 		// its RCAS in the screen pass
 		int upKind = 0;
 		VTex* upSrc = readOf(gBack);
+		{
+			// the game's Brightness (ui::brightnessPow): the picture copied through pow() first, when not the default
+			float gp = ui::brightnessPow();
+			static VTex* gt = nullptr;
+			if (gp != 1.f && upSrc)
+			{
+				if (gt && (gt->w != upSrc->w || gt->h != upSrc->h)) { destroyTex(gt); gt = nullptr; }
+				if (!gt) { Fmt f; f.vk = VK_FORMAT_R8G8B8A8_UNORM; gt = createTex(upSrc->w, upSrc->h, 1, 1, 1, false, false, f, true, VkComponentMapping{}); }
+				int32_t r[4] = {0, 0, (int32_t)upSrc->w, (int32_t)upSrc->h};
+				if (gt && blitTo(upSrc, 0, r, gt, 0, 0, r, false, 5, gp, 0.f)) upSrc = gt;
+			}
+		}
 		{
 			static bool logged = false;
 			int mode = gSS < 1.f ? up::kBilinear : rt::config.upscaler;   // (the 3D scaled: upscaled before the interface)

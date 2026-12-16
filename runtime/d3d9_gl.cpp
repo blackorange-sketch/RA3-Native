@@ -2465,6 +2465,61 @@ static void letterbox(int sw, int sh, int& vx, int& vy, int& vw, int& vh)
 		vx = rl + (aw - vw) / 2; vy = (sh - vh) / 2;
 	}
 }
+// the game's Brightness (ui::brightnessPow) on the back buffer: copied out, drawn back through pow(); only when the
+// option is not the default
+static void gammaPassGL(float p)
+{
+	static GLuint prog = 0, tex = 0, fbo = 0;
+	static GLint locT = -1, locP = -1;
+	static uint32_t tw = 0, th = 0;
+	static bool failed = false;
+	if (failed || !backW || !backH) return;
+	if (!prog)
+	{
+		const char* fs = "#version 300 es\nprecision mediump float;\nin vec2 uv;\nuniform sampler2D t;\nuniform float p;\nout vec4 o;\n"
+			"void main(){ vec4 c = texture(t, uv); o = vec4(pow(max(c.rgb, vec3(0.0)), vec3(p)), c.a); }\n";
+		GLuint v = compileStage(GL_VERTEX_SHADER, kBlitVsKeep, "gamma vs"), f = compileStage(GL_FRAGMENT_SHADER, fs, "gamma fs");
+		if (!v || !f) { failed = true; log("GL: brightness shader failed"); return; }
+		prog = glCreateProgram();
+		glAttachShader(prog, v);
+		glAttachShader(prog, f);
+		glLinkProgram(prog);
+		locT = glGetUniformLocation(prog, "t");
+		locP = glGetUniformLocation(prog, "p");
+	}
+	if (!tex || tw != backW || th != backH)
+	{
+		if (!tex) { glGenTextures(1, &tex); glGenFramebuffers(1, &fbo); }
+		glBindTexture(GL_TEXTURE_2D, tex);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)backW, (GLsizei)backH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+		tw = backW; th = backH;
+	}
+	invalidateGlState();
+	glDisable(GL_SCISSOR_TEST); glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND); glDisable(GL_CULL_FACE); glDisable(GL_STENCIL_TEST);
+	glColorMask(1, 1, 1, 1);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, gBackFbo);
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+	glBlitFramebuffer(0, 0, (GLint)backW, (GLint)backH, 0, 0, (GLint)backW, (GLint)backH, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	glBindFramebuffer(GL_FRAMEBUFFER, gBackFbo);
+	glViewport(0, 0, (GLsizei)backW, (GLsizei)backH);
+	glUseProgram(prog);
+	glBindVertexArray(gVao);
+	for (int loc = 0; loc < 16; loc++) glDisableVertexAttribArray(loc);
+	glActiveTexture(GL_TEXTURE0);
+	glBindSampler(0, 0);
+	glBindTexture(GL_TEXTURE_2D, tex);
+	glUniform1i(locT, 0);
+	glUniform1f(locP, p);
+	glDrawArrays(GL_TRIANGLES, 0, 3);
+	gTexBindDirty = true;
+	gFboDirty = true;
+}
 static void presentImpl()
 {
 	{ static int n = 0; if (n++ < 5) log("GL: present on tid %d ctx %p", (int)gettid(), (void*)eglGetCurrentContext()); }
@@ -2482,6 +2537,10 @@ static void presentImpl()
 			auto inv = [] { const GLenum a[] = {GL_DEPTH_STENCIL_ATTACHMENT}; ::glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, a); };
 			if (rec::active()) rec::q(inv); else inv();
 		}
+	}
+	{
+		float gp = ui::brightnessPow();
+		if (gp != 1.f) gammaPassGL(gp);
 	}
 	bool upFsr = false;
 	if (rt::config.upscaler == up::kFsr && gUpProg[1] && gUpProg[2])

@@ -5,6 +5,9 @@
 #include <cstring>
 #include <string>
 #include <unistd.h>
+#include <sys/stat.h>
+#include <strings.h>
+#include <cstdio>
 #include "d3d9.h"
 #include "d3d9_ui.h"
 #include "hud.h"
@@ -57,6 +60,42 @@ std::vector<UiRect> gUiPops;     // tooltip boxes scaled this frame (unscaled co
 bool gUiMenu = false;      // a big window covers the battle this frame
 bool gUiNested = false;     // drawing a rebuilt interface draw (no second analysis)
 uint32_t gUiWorldDraws = 0;
+float brightnessPow()
+{
+	static float p = 1.f;
+	static int n = 0;
+	static std::string path;
+	static long long mt = -1;
+	if (n++ % 30) return p;
+	static const bool off = access("/sdcard/ra3_nobrightness", F_OK) == 0;
+	if (off) return 1.f;
+	std::string cur = rt::optionsIniPath();
+	if (cur.empty()) return p;
+	struct stat st;
+	if (stat(cur.c_str(), &st) != 0) return p;
+	if (cur == path && (long long)st.st_mtime == mt) return p;
+	path = cur; mt = (long long)st.st_mtime;
+	int b = 50;
+	if (FILE* f = fopen(cur.c_str(), "rb"))
+	{
+		char line[256];
+		while (fgets(line, sizeof line, f))
+		{
+			const char* q = line;
+			while (*q == ' ' || *q == '\t') q++;
+			if (strncasecmp(q, "Brightness", 10) != 0) continue;
+			const char* e = strchr(q, '=');
+			if (e) b = std::max(0, std::min(100, atoi(e + 1)));
+			break;
+		}
+		fclose(f);
+	}
+	// 50: unchanged; 100: about the square root (brighter); 0: about the power 1.6 (darker)
+	float np = b == 50 ? 1.f : powf(2.f, -(b - 50) / 50.f * 0.7f);
+	if (np != p || n == 1) log("brightness %d (Options.ini): picture gamma %.2f", b, np);
+	p = np;
+	return p;
+}
 // In a battle (from the end of the last frame). It starts at 50+ depth-tested draws in a frame and ends only after
 // half a second with none: a view of open water has few draws, and the side bars blurred over the battle (#19).
 bool gUiBattle = false;
