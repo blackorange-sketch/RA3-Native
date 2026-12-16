@@ -1,8 +1,10 @@
+#include "holdjudge.h"
 #include "game_build.h"
 #include <cmath>
 // KERNEL32 replacement: threads, synchronization, files, memory, time, misc.
 #include <atomic>
 #include <condition_variable>
+#include <cstdlib>
 #include <dirent.h>
 #include <fcntl.h>
 #include <map>
@@ -395,20 +397,36 @@ static void noteWait(CPU* c, const char* what, uint32_t ms)
 // so it makes 30.3 frames a second (a log: the game finishes a frame every 33.00 ms). A 60 Hz screen shows 30:
 // the extra frames pile up in the swapchain until the queue blocks, and the frames come out uneven. At the first
 // SleepEx of each wait the limiter thread waits until one period (33.333 ms) after the last frame it let go; the
-// limiter's own check then passes. If the game skips its wait on many frames while it holds others (a limiter that catches up on its
-// own schedule), holding would only make it burst: the hold turns itself off.
+// limiter's own check then passes. The period is the screen's own when that is within 1% (framePeriodNs). If the
+// limiter catches up on its own schedule, holding would only make it burst: the hold turns itself off (holdjudge.h).
 static int64_t limNs() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 static int64_t gHoldRelease = 0, gHoldLastExit = 0;
 static std::atomic<int> gHoldWaited{0};
 static std::atomic<bool> gHoldOff{false};
+static std::atomic<int64_t> gFramePeriod{0};
+namespace rt
+{
+int64_t framePeriodNs() { int64_t p = gFramePeriod; return p ? p : gFps60 ? 16666667 : 33333333; }
+// the screen's refresh as measured: two refreshes of a 60.2 Hz screen are 33.22 ms, and 33.33 ms frames miss one
+// refresh every ten seconds. Taken only within 1% of the game's period, so the game's speed stays (it ran at 33.00)
+void framePeriodFromRefresh(int64_t refresh)
+{
+	int64_t P = gFps60 ? 16666667 : 33333333;
+	int64_t p = refresh > 0 ? (P + refresh / 2) / refresh * refresh : 0;
+	gFramePeriod = p && std::llabs(p - P) <= P / 100 ? p : 0;
+}
+}
 static bool limiterHold()
 {
 	static const bool off = access("/sdcard/ra3_nolimiterhold", F_OK) == 0;
 	if (off || gHoldOff || gFps60b || !rt::config.framePacing) return false;
-	int64_t now = limNs(), P = gFps60 ? 16666667 : 33333333;
+	int64_t now = limNs(), P = rt::framePeriodNs();
 	if (now - gHoldLastExit > 3000000)
 	{
-		// the first call of this wait
+		// the first call of this wait. After a slow frame the limiter itself decided when the frame went (the last
+		// call of that wait), later than noted here: count from there, or the hold runs ahead and does nothing
+		// until it has caught up, 0.3 ms a frame
+		if (gHoldLastExit > gHoldRelease + 2000000) gHoldRelease = gHoldLastExit;
 		int64_t dl = gHoldRelease + P;
 		if (gHoldRelease && now < dl && dl - now <= P) std::this_thread::sleep_for(std::chrono::nanoseconds(dl - now));
 		int64_t after = limNs();
@@ -424,18 +442,29 @@ namespace rt
 {
 void limiterFrameDone()
 {
-	static int frames = 0, noWait = 0, held = 0;
-	if (gHoldOff || !rt::config.framePacing) return;
+	static int frames = 0, noWait = 0, held = 0, run = 0, longest = 0;
+	static int64_t last = 0;
+	static HoldJudge judge;
+	if (!rt::config.framePacing || gFps60b) return;
+	int64_t now = limNs(), ns = last ? now - last : 0, P = framePeriodNs();
+	last = now;
 	int w = gHoldWaited.exchange(0);
+	switch (judge.frame(w > 0, ns, P))
+	{
+	case HoldJudge::TurnedOff:
+		gHoldOff = true;
+		log("pacing: the limiter skips its wait between held frames, holding turned off%s", judge.offs < 4 ? " for 900 frames" : "");
+		break;
+	case HoldJudge::TurnedOn: gHoldOff = false; log("pacing: holding the limiter again"); break;
+	default: break;
+	}
+	if (gHoldOff) { frames = noWait = held = run = longest = 0; return; }
 	frames++;
-	if (w) held++; else noWait++;
+	if (w) { held++; run = 0; } else { noWait++; longest = std::max(longest, ++run); }
 	if (frames == 300)
 	{
-		log("pacing: the game's limiter held to %.3f ms in %d of 300 frames, %d frames did not wait", (gFps60 ? 16666667 : 33333333) / 1e6, held, noWait);
-		// judged only where the limiter waits at all (a battle): menus, videos and loads do not call it, and the
-		// first log turned the hold off in the menu (2 of 300 frames held)
-		if (held >= 100 && noWait > 90) { gHoldOff = true; log("pacing: the limiter skips its wait too often, holding turned off"); }
-		frames = noWait = held = 0;
+		log("pacing: the game's limiter held to %.3f ms in %d of 300 frames, %d frames did not wait (longest row %d)", P / 1e6, held, noWait, longest);
+		frames = noWait = held = longest = 0;
 	}
 }
 }

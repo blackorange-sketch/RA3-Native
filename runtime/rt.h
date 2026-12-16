@@ -56,6 +56,8 @@ uint64_t limiterWaitUs();
 uint64_t limiterWaitTotalUs();   // monotonic
 const char* shortLogPath();      // the short log's path, "" before the first log line (rt.cpp)
 void limiterFrameDone();         // each Present: the limiter hold's bookkeeping (kernel32.cpp)
+int64_t framePeriodNs();         // one frame of the game: its 33.333 ms, or whole refreshes of the screen if that is within 1%
+void framePeriodFromRefresh(int64_t refresh);   // the screen's refresh (ns), from its own frame times
 void pinGameThreadEarly();       // the game's main thread to the fast cores, before it loads (d3d9_gl.cpp)
 // app in the background (another app opened, screen off): the game thread waits in Present and the game clock stops
 void setBackground(bool bg);

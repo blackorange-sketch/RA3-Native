@@ -361,7 +361,7 @@ namespace rt { extern bool gFps60; }
 namespace gfx
 {
 static int64_t nowNs() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
-static int64_t periodNs() { return ::rt::gFps60 ? 16666667 : 33333333; }
+static int64_t periodNs() { return ::rt::framePeriodNs(); }
 // The game thread's Present: the frame is done. The swap (render thread / Vulkan submit, one frame later at most)
 // asks the screen to show it a fixed time after this moment, so frames reach the screen as evenly as the game made
 // them, whatever the GPU's time per frame (within that time). Earlier versions waited here: that added to the
@@ -407,6 +407,7 @@ static uint64_t shown = 0, missed = 0, sinceGrow = 0, gotEarliest = 0;
 static int64_t lastActual = 0, lastActualWant = 0, sumGap = 0, worstGap = 0, minHeld = INT64_MAX;
 static uint64_t gaps = 0, evenGaps = 0, stalls = 0;
 static bool displayStats = false;
+static int64_t measSpan = 0, measN = 0;   // refreshes counted between shown frames: the screen's real rate
 
 int64_t takePresentTime(uint64_t id)
 {
@@ -451,6 +452,21 @@ void notePresented(uint64_t id, int64_t actual, int64_t earliest)
 		else
 		{
 			gaps++; sumGap += g; worstGap = std::max(worstGap, g);
+			if (refresh > 0 && g > 0)
+			{
+				measSpan += g; measN += (g + refresh / 2) / refresh;
+				if (measN >= 1200)
+				{
+					int64_t m = measSpan / measN, before = P;
+					if (std::llabs(m - refresh) < 100000)   // (noteRefresh keeps it within the same bound)
+					{
+						::rt::framePeriodFromRefresh(refresh = m);
+						if (std::llabs(periodNs() - before) > 20000)
+							::rt::log("pacing: screen measured at %.2f Hz, frames held to %.3f ms", 1e9 / m, periodNs() / 1e6);
+					}
+					measSpan = measN = 0;
+				}
+			}
 			if (std::llabs(g - P) < 2000000) evenGaps++;
 		}
 		// late against the cadence: the asked times were one period apart, the screen times up to two refreshes more.
@@ -496,6 +512,8 @@ void noteRefresh(int64_t ns)
 	if (ns > 0 && std::llabs(ns - refresh) > 100000)
 	{
 		refresh = ns;
+		measSpan = measN = 0;
+		::rt::framePeriodFromRefresh(ns);
 		::rt::log("pacing: screen refresh %.1f Hz", 1e9 / ns);
 	}
 }
