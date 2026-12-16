@@ -15,5 +15,7 @@ void stretchRect(Obj* src, const int32_t* srcRect, Obj* dst, const int32_t* dstR
 bool present(int screenW, int screenH);
 int recordTid();   // the thread recording the frame's commands (0: not started yet, -1: none, all on the game thread)
 uint32_t drawsThisFrame();
+// the pipeline cache to <app data>/vkpipelines.bin now, when it has new pipelines (the app goes to the background)
+void savePipeCacheIfNew();
 }
 }

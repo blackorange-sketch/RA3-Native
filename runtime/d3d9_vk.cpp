@@ -1425,6 +1425,8 @@ void savePipeCache()
 	log("vulkan: pipeline cache saved (%zu pipelines, %zu KB)", gPipes.size(), n >> 10);
 	gNewPipes = 0;
 }
+// (a VkPipelineCache is synchronized inside the driver: this may run while another thread makes pipelines)
+void savePipeCacheIfNew() { if (gPipeCache != VK_NULL_HANDLE && gNewPipes) savePipeCache(); }
 
 // ---- command buffer state (dynamic state, bindings), reset at the start of a frame
 struct CmdState

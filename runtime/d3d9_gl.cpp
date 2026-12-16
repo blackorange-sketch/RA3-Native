@@ -2363,6 +2363,8 @@ static void reapReleased(uint32_t frame);
 static void presentImpl();
 void present()
 {
+	// going to the background: keep the pipelines made since the last save (a swiped-away game never saves again)
+	if (gVk && rt::background()) vkr::savePipeCacheIfNew();
 	rt::waitWhileBackground();   // app in the background: hold the game here (game logic, timers and audio stop)
 	uint64_t t0 = nowUs();
 	rt::fpsPinTick();
