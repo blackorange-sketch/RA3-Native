@@ -31,6 +31,7 @@ void framePace();
 void noteSwap();
 int64_t takePresentTime(uint64_t id);   // the swap side: when to show frame `id` (CLOCK_MONOTONIC ns), 0: as soon as ready
 void notePresented(uint64_t id, int64_t actual, int64_t earliest);   // the screen showed frame `id`; earliest 0: unknown
+void noteAcquire(int64_t ns);           // how long the frame waited for a free screen image (logged)
 void noteRefresh(int64_t ns);           // one refresh of the screen (ns)
 #else
 inline void setWindow(void*) {}

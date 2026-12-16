@@ -11,6 +11,7 @@
 #include <mutex>
 #include <string>
 #include <unistd.h>
+#include <chrono>
 #include <vector>
 
 using rt::log;
@@ -437,7 +438,9 @@ bool acquire(VkSemaphore signal, uint32_t& idx, VkImage& img, VkExtent2D& e, VkF
 	std::lock_guard<std::recursive_mutex> l(mu);
 	if (!swap || !dev) return false;
 	if (dirty) { dropSwapchain(); if (!makeSwapchain()) return false; }
+	auto t0 = std::chrono::steady_clock::now();
 	VkResult r = vkAcquireNextImageKHR(dev, swap, UINT64_MAX, signal, VK_NULL_HANDLE, &idx);
+	gfx::noteAcquire(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
 	if (r == VK_ERROR_OUT_OF_DATE_KHR) { dirty = true; return false; }
 	if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { check(r, "vkAcquireNextImageKHR"); return false; }
 	img = images[idx]; e = ext; f = fmt; generation = gen;

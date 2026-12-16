@@ -13,14 +13,17 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
+#include "pacelevel.h"
 #include "rt.h"
 #include "vkb.h"
 
@@ -392,19 +395,20 @@ void framePace()
 	paceQ[(paceHead + paceN) % 8] = now;
 	paceN++;
 }
-// Adaptive delay (like Android's Swappy): offs is the time from "the game finished the frame" to "show it". It
-// starts at 2/3 of a frame. Each frame asks for the previous one's time + one period while that stays near
-// done + offs, so frames keep a steady cadence across small changes of the game's timing; with the screen's
-// refresh known, the time is half a refresh before a refresh. The controller only trusts the real screen times
-// relative to each other: a frame that reaches the screen more than half a refresh after the cadence (the gap to
-// the previous one) was late, and offs grows by that much. The screen's own delay between the asked time and the
-// shown time (a compositor shows a frame a refresh after it latches it) cancels out. offs shrinks when the frames
-// waited for their time (earliest well before actual), or slowly when that is unknown, while no frame is late.
+// Adaptive delay: offs is the time from "the game finished the frame" to "show it" (pacelevel.h picks it). Each
+// frame asks for the previous one's time + one period while that stays near done + offs, so frames keep a steady
+// cadence across small changes of the game's timing; with the screen's refresh known, the time is half a refresh
+// before a refresh. Only the real screen times relative to each other are trusted: a frame that reaches the screen
+// more than half a refresh after the cadence (the gap to the previous one) was late. The screen's own delay between
+// the asked time and the shown time (a compositor shows a frame a refresh after it latches it) cancels out.
 struct Pending { uint64_t id; int64_t done, want; };
 static Pending pend[16];
 static int64_t offs = 0, lastWant = 0, refresh = 0, phase = 0;
-static uint64_t shown = 0, missed = 0, sinceGrow = 0, gotEarliest = 0;
-static int64_t lastActual = 0, lastActualWant = 0, sumGap = 0, worstGap = 0, minHeld = INT64_MAX;
+static uint64_t shown = 0, missed = 0, gotEarliest = 0;
+static int64_t lastActual = 0, lastActualWant = 0, sumGap = 0, worstGap = 0;
+static PaceLevel paceLevel;
+static int64_t sumDelay = 0, sumHeld = 0, sumAcquire = 0, worstAcquire = 0;   // logged
+static uint64_t delayN = 0, acquireN = 0;
 static uint64_t gaps = 0, evenGaps = 0, stalls = 0;
 static bool displayStats = false;
 static int64_t measSpan = 0, measN = 0;   // refreshes counted between shown frames: the screen's real rate
@@ -415,7 +419,7 @@ int64_t takePresentTime(uint64_t id)
 	if (!paceN) return 0;
 	int64_t t = paceQ[paceHead]; paceHead = (paceHead + 1) % 8; paceN--;
 	int64_t P = periodNs();
-	if (!offs) offs = P * 2 / 3;
+	offs = P * paceLevel.level / 4;
 	int64_t want = t + offs;
 	if (lastWant)
 	{
@@ -428,6 +432,7 @@ int64_t takePresentTime(uint64_t id)
 		want = phase + k * refresh - refresh / 2;
 	}
 	lastWant = want;
+	sumDelay += want - t; delayN++;
 	if (id) pend[id % 16] = {id, t, want};
 	return want > nowNs() + 1000000 ? want : 0;
 }
@@ -441,7 +446,7 @@ void notePresented(uint64_t id, int64_t actual, int64_t earliest)
 	if (p.id != id) return;
 	int64_t P = periodNs(), R = refresh > 0 ? refresh : 8333333;
 	shown++;
-	sinceGrow++;
+	bool late = false;
 	displayStats = true;
 	if (lastActual)
 	{
@@ -470,32 +475,30 @@ void notePresented(uint64_t id, int64_t actual, int64_t earliest)
 			if (std::llabs(g - P) < 2000000) evenGaps++;
 		}
 		// late against the cadence: the asked times were one period apart, the screen times up to two refreshes more.
-		// A longer gap is the game itself, not a near miss; growing for it only adds delay.
+		// A longer gap is the game itself, not a near miss.
 		int64_t asked = p.want - lastActualWant;
 		if (std::llabs(asked - P) < R / 2 && g > P + R / 2 && g <= P + 2 * R)
 		{
 			missed++;
-			offs = std::min(offs + R, 2 * P);   // one refresh more; more than 2 periods would wait on swapchain images
-			sinceGrow = 0;
+			late = true;
 		}
 	}
 	lastActual = actual;
 	lastActualWant = p.want;
-	// how long the frame waited for its time
-	if (earliest > 0) { gotEarliest++; minHeld = std::min(minHeld, std::max<int64_t>(0, actual - earliest)); }
-	if (sinceGrow >= 60 && shown % 30 == 0)
-	{
-		int64_t shrink = 500000;   // nothing known: creep down until a frame is late
-		if (minHeld != INT64_MAX && minHeld > R + 2000000) shrink = std::min<int64_t>(minHeld - R - 1000000, 4000000);
-		offs = std::max(P / 3, offs - shrink);
-		minHeld = INT64_MAX;
-	}
+	if (earliest > 0) { gotEarliest++; sumHeld += std::max<int64_t>(0, actual - earliest); }
+	// another delay: start a new cadence, the old one would keep the delay it has
+	if (paceLevel.frame(late)) lastWant = 0;
 	if (shown % 900 == 0)
 	{
 		::rt::log("pacing: screen %.0f Hz%s, frames shown %.1f ms after the game finished them, %llu of 900 late, %llu stalls of the game",
 			refresh > 0 ? 1e9 / refresh : 0.0,
 			refresh > 0 && (std::llabs((P + refresh / 2) / refresh * refresh - P) > 500000) ? " (not a multiple of the game's rate: uneven)" : "",
-			offs / 1e6, (unsigned long long)missed, (unsigned long long)stalls);
+			delayN ? sumDelay / 1e6 / delayN : 0.0, (unsigned long long)missed, (unsigned long long)stalls);
+		std::string lv;
+		for (int i = PaceLevel::kMin; i <= PaceLevel::kMax; i++)
+			if (paceLevel.seen[i]) { char b[40]; snprintf(b, sizeof b, " %.0f ms %.1f%%", P * i / 4e6, 100.0 * paceLevel.rate[i]); lv += b; }
+		::rt::log("pacing: delay now %.0f ms; late frames by delay:%s; ready %.1f ms before shown; waiting for a screen image %.2f ms on average, longest %.1f ms",
+			P * paceLevel.level / 4e6, lv.c_str(), gotEarliest ? sumHeld / 1e6 / gotEarliest : 0.0, acquireN ? sumAcquire / 1e6 / acquireN : 0.0, worstAcquire / 1e6);
 		::rt::log("pacing: without the stalls, frames reach the screen every %.2f ms on average, %.0f%% within 2 ms of %.1f ms, longest %.1f ms%s",
 			gaps ? sumGap / 1e6 / gaps : 0.0, gaps ? 100.0 * evenGaps / gaps : 0.0, P / 1e6, worstGap / 1e6,
 			gotEarliest ? "" : " (no earliest times)");
@@ -503,7 +506,14 @@ void notePresented(uint64_t id, int64_t actual, int64_t earliest)
 			doneN ? doneSum / 1e6 / doneN : 0.0, doneN ? 100.0 * doneEven / doneN : 0.0, P / 1e6, doneN ? 100.0 * doneSlow / doneN : 0.0);
 		missed = gaps = evenGaps = stalls = 0; sumGap = worstGap = 0; gotEarliest = 0;
 		doneN = doneEven = doneSlow = 0; doneSum = 0;
+		sumDelay = sumHeld = sumAcquire = worstAcquire = 0; delayN = acquireN = 0;
 	}
+}
+
+void noteAcquire(int64_t ns)
+{
+	std::lock_guard<std::mutex> l(paceMu);
+	sumAcquire += ns; acquireN++; worstAcquire = std::max(worstAcquire, ns);
 }
 
 void noteRefresh(int64_t ns)
