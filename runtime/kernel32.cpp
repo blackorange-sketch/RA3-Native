@@ -400,7 +400,8 @@ IMP_STD(K, SleepEx, 2)
 	// the frame limiter spins on SleepEx(0) + timeGetTime until the frame time is reached: 1 ms naps there save power
 	bool limiter = guest::load<uint32_t>(c->r[ESP] + 12) == gb::LimiterRet;
 	if (ms) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
-	else std::this_thread::sleep_for(std::chrono::microseconds(limiter ? 1000 : 100));
+	// (frame pacing: 0.25 ms naps, so a frame starts within a quarter ms of the limiter's time, not up to 1 ms late)
+	else std::this_thread::sleep_for(std::chrono::microseconds(limiter ? (rt::config.framePacing ? 250 : 1000) : 100));
 	SET(0);
 }
 

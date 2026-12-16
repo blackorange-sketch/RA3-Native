@@ -273,6 +273,14 @@ void swap()
 {
 	if (vkMode) return;
 	if (!ownerIsGame || surf == EGL_NO_SURFACE) return;
+	{
+		typedef EGLBoolean (*PresTime)(EGLDisplay, EGLSurface, int64_t);
+		static PresTime pt = (PresTime)eglGetProcAddress("eglPresentationTimeANDROID");
+		static bool logged = false;
+		if (!logged) { logged = true; ::rt::log("pacing: EGL presentation time %s", pt ? "available" : "not available"); }
+		int64_t t = takePresentTime();
+		if (pt && t) pt(dpy, surf, t);
+	}
 	eglSwapBuffers(dpy, surf);
 	noteSwap();
 }
@@ -292,29 +300,37 @@ namespace gfx
 {
 static int64_t nowNs() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 static int64_t periodNs() { return ::rt::gFps60 ? 16666667 : 33333333; }
+// The game thread's Present: the frame is done. The swap (render thread / Vulkan submit, one frame later at most)
+// asks the screen to show it a fixed time after this moment, so frames reach the screen as evenly as the game made
+// them, whatever the GPU's time per frame (within that time). Earlier versions waited here: that added to the
+// game's own frame limiter and cost frames.
+static std::mutex paceMu;
+static int64_t paceQ[8];
+static int paceHead = 0, paceN = 0;
 void framePace()
 {
 	static const bool off = access("/sdcard/ra3_nopacing", F_OK) == 0;
 	if (off || !::rt::config.framePacing) return;
-	static int64_t next = 0;
-	static uint64_t waits = 0, waitNs = 0, resyncs = 0, frames = 0;
-	const int64_t P = periodNs();
-	int64_t now = nowNs();
-	if (!next || now > next + P) { if (next) resyncs++; next = now; }   // late by a whole frame (loading, a hitch): start again here
-	else if (now < next)
+	std::lock_guard<std::mutex> l(paceMu);
+	if (paceN == 8) { paceHead = (paceHead + 1) % 8; paceN--; }
+	paceQ[(paceHead + paceN) % 8] = nowNs();
+	paceN++;
+}
+int64_t takePresentTime()
+{
+	int64_t t;
 	{
-		// sleep to just before the start, then the last ~0.3 ms in short naps (a sleep can overshoot by a fraction of a ms)
-		if (next - now > 600000) std::this_thread::sleep_for(std::chrono::nanoseconds(next - now - 300000));
-		while (nowNs() < next) std::this_thread::sleep_for(std::chrono::microseconds(50));
-		waits++; waitNs += (uint64_t)(next - now);
+		std::lock_guard<std::mutex> l(paceMu);
+		if (!paceN) return 0;
+		t = paceQ[paceHead]; paceHead = (paceHead + 1) % 8; paceN--;
 	}
-	next += P;
-	if (++frames % 1800 == 0)
-	{
-		::rt::log("pacing: frames start every %.2f ms; waited in %llu of the last 1800 (avg %.2f ms), started again %llu times",
-			P / 1e6, (unsigned long long)waits, waits ? waitNs / 1e6 / waits : 0.0, (unsigned long long)resyncs);
-		waits = waitNs = resyncs = 0;
-	}
+	// 2/3 of a frame after the game finished it: room for the GPU (about 10-20 ms here)
+	int64_t want = t + periodNs() * 2 / 3;
+	static uint64_t n = 0, late = 0;
+	bool isLate = want < nowNs() + 1000000;
+	if (isLate) late++;
+	if (++n % 1800 == 0) { ::rt::log("pacing: %llu of the last 1800 frames finished too late for their screen time", (unsigned long long)late); late = 0; }
+	return isLate ? 0 : want;
 }
 void noteSwap()
 {

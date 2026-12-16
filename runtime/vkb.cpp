@@ -17,6 +17,7 @@ using rt::log;
 
 namespace vkb
 {
+bool gDisplayTiming = false;   // VK_GOOGLE_display_timing enabled (frame pacing)
 namespace
 {
 std::recursive_mutex mu;
@@ -113,9 +114,18 @@ bool initDevice()
 	float prio = 1.f;
 	VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
 	qci.queueFamilyIndex = qfam; qci.queueCount = 1; qci.pQueuePriorities = &prio;
-	const char* dext[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+	const char* dext[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, "VK_GOOGLE_display_timing"};
+	{
+		// frame pacing: the time each frame should reach the screen (gfx::takePresentTime)
+		uint32_t ne = 0;
+		vkEnumerateDeviceExtensionProperties(phys, nullptr, &ne, nullptr);
+		std::vector<VkExtensionProperties> ex(ne);
+		vkEnumerateDeviceExtensionProperties(phys, nullptr, &ne, ex.data());
+		for (auto& e : ex) if (!strcmp(e.extensionName, "VK_GOOGLE_display_timing")) gDisplayTiming = true;
+		rt::log("pacing: Vulkan display timing %s", gDisplayTiming ? "available" : "not available");
+	}
 	VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
-	dci.queueCreateInfoCount = 1; dci.pQueueCreateInfos = &qci; dci.enabledExtensionCount = 1; dci.ppEnabledExtensionNames = dext;
+	dci.queueCreateInfoCount = 1; dci.pQueueCreateInfos = &qci; dci.enabledExtensionCount = gDisplayTiming ? 2 : 1; dci.ppEnabledExtensionNames = dext;
 	dci.pNext = &e2;
 	if (!check(vkCreateDevice(phys, &dci, nullptr, &dev), "vkCreateDevice")) return false;
 	vkGetDeviceQueue(dev, qfam, 0, &queue);
@@ -447,6 +457,14 @@ void submit(const VkCommandBuffer* cmds, uint32_t n, VkFence fence, VkSemaphore 
 	uint32_t idx = (uint32_t)presentIdx;
 	VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
 	pi.waitSemaphoreCount = 1; pi.pWaitSemaphores = &semDone[idx]; pi.swapchainCount = 1; pi.pSwapchains = &swap; pi.pImageIndices = &idx;
+	VkPresentTimeGOOGLE pt{};
+	VkPresentTimesInfoGOOGLE pti{VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE};
+	if (gDisplayTiming)
+	{
+		static uint32_t id = 0;
+		int64_t t = gfx::takePresentTime();
+		if (t) { pt.presentID = ++id; pt.desiredPresentTime = (uint64_t)t; pti.swapchainCount = 1; pti.pTimes = &pt; pi.pNext = &pti; }
+	}
 	VkResult r = vkQueuePresentKHR(queue, &pi);
 	gfx::noteSwap();
 	if (r == VK_ERROR_OUT_OF_DATE_KHR) dirty = true;
