@@ -62,7 +62,6 @@ void pinGameThreadEarly();       // the game's main thread to the fast cores, be
 // app in the background (another app opened, screen off): the game thread waits in Present and the game clock stops
 void setBackground(bool bg);
 bool background();
-std::string optionsIniPath();   // the host path of the game's Options.ini, once the game opened it ("" before)
 void waitWhileBackground();      // game thread, from Present
 uint64_t pausedNs();             // total time spent paused (subtracted from the game's clocks)
 void audioPause(bool pause);

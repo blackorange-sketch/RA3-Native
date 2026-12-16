@@ -20,9 +20,10 @@ extern float gCamRegs[16]; extern uint32_t gCamRegsFrame; extern bool gCamRegsNe
 float uiScaleFor(const DrawCall& dc, const DeclElem* els, uint32_t nEls, float& axN, float& ayN, float& ax, float& ay, std::vector<uint8_t>& split);
 void uiUnmapImpl(int& x, int& y);
 void uiEndFrame(uint32_t frameNo);
-// the game's Brightness option (Options.ini, 0-100, 50 the default) as the exponent for the picture (1: unchanged).
+// the game's Brightness option as the exponent for the picture (1: unchanged). The game keeps the gamma it made of it
+// (0.6 at 0, 1 at the default 50, 2 at 100) in its global data, set at the start and when the options are accepted.
 // On a PC the game sets a display gamma ramp for it, only in full screen; we run it windowed (-win), so the
-// renderers apply it to the picture they show. Cheap: the file is looked at about once a second.
+// renderers apply it to the picture they show.
 float brightnessPow();
 // FXAA (edges found by luma contrast, blended along them): the body of main(), given vec3 T(vec2) sampling the
 // picture (linear filtering), `uv`, `rcp` (1 / size) and the centre's alpha `a`; it writes vec4 `o`

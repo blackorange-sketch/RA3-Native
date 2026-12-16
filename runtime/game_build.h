@@ -16,6 +16,7 @@ constexpr uint32_t GfxOptionsList = 0xa93a00;   // graphics options: LABELS / VA
 constexpr uint32_t GfxOptionsList2 = 0xa92ed0;
 constexpr uint32_t SetTextureWrapper = 0x4f64f0;
 constexpr uint32_t ApplyStaticLOD = 0x646a20;   // GameLODManager::applyStaticLOD(level)
+constexpr uint32_t GlobalData = 0xcec458;       // global data object*
 constexpr uint32_t LODManager = 0xcec448;       // global GameLODManager*
 constexpr uint32_t FpsCap = 0xcb8514, LogicHz = 0xcb8510;
 constexpr uint32_t LimiterRet = 0x652d13;       // return address of the frame limiter's Sleep (60 fps experiment)
@@ -31,6 +32,7 @@ constexpr uint32_t GfxOptionsList = 0xafa2a0;
 constexpr uint32_t GfxOptionsList2 = 0xaf9790;
 constexpr uint32_t SetTextureWrapper = 0x9c6870;
 constexpr uint32_t ApplyStaticLOD = 0x61d660;
+constexpr uint32_t GlobalData = 0xce2fa8;
 constexpr uint32_t LODManager = 0xce2f98;
 constexpr uint32_t FpsCap = 0xcaf9d4, LogicHz = 0xcaf9d0;
 constexpr uint32_t LimiterRet = 0x629863;
@@ -39,4 +41,5 @@ constexpr uint32_t OptionsMgr = 0xcdb754, OptionsStore = 0xcebd54;
 constexpr uint32_t FnStrInit = 0x4cc910, FnStrFree = 0x4cbbc0, FnOptHas = 0x91b040, FnOptGet = 0x61c040, FnOptCount = 0x61c0d0;
 constexpr bool kLodDiag = true;
 #endif
+constexpr uint32_t GlobalDataGamma = 0x54;      // in it: the Brightness option as a display gamma (float), both builds
 }

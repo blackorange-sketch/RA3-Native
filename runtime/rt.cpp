@@ -34,7 +34,7 @@ const char* shortLogPath() { return shortPath; }
 static bool shortLine(const char* b)
 {
 	static const char* const keep[] = {"build ", "launcher:", "renderer:", "render resolution:", "pacing:", "perf:", "vulkan perf: GPU",
-		"gpu clock:", "gpu clock cap:", "fps60", "wide:", "FATAL", "watchdog:", "app in the", "d3d9: Present #1", "vulkan: Adreno",
+		"gpu clock:", "gpu clock cap:", "fps60", "brightness:", "wide:", "FATAL", "watchdog:", "app in the", "d3d9: Present #1", "vulkan: Adreno",
 		"vulkan: swapchain", "vulkan: shaders", "vulkan: pipeline cache", "mem:", "threads:"};
 	for (const char* k : keep)
 		if (!strncmp(b, k, strlen(k))) return true;
