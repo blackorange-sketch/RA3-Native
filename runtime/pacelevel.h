@@ -1,12 +1,12 @@
 #pragma once
 // Frame pacing: how long after "the game finished the frame" to show it, in quarters of a frame. Too short: the GPU
-// is not done in time. Too long is as bad: the frames waiting for their time hold the swapchain's images, and the
-// next one comes late (a log: 70 of 900 late at the longest delay, with the GPU done in 27 of its 66 ms). So this
-// does not only grow the delay on a late frame; it counts the late frames at each delay and keeps the best one.
+// is not done in time. Too long: touches answer later, and the frames waiting for their time hold the swapchain's
+// images. So this does not only grow the delay on a late frame; it counts the late frames at each delay and keeps
+// the best one.
 #include <cstdint>
 struct PaceLevel
 {
-	static constexpr int kMin = 2, kMax = 8, kWindow = 150, kSettle = 8, kForget = 40;
+	static constexpr int kMin = 2, kMax = 7, kWindow = 150, kSettle = 8, kForget = 40;
 	int level = 4;
 	int frames = -kSettle, late = 0, clean = 0, window = 0;
 	double rate[kMax + 2] = {};

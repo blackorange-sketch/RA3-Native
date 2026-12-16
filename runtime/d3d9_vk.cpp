@@ -3010,10 +3010,10 @@ void stretchRect(Obj* src, const int32_t* sr, Obj* dst, const int32_t* dr, uint3
 // the frame goes to the GPU (from the recording thread, after its commands); at most one frame waits there
 void submitFrame(const VkCommandBuffer* cbs, uint32_t n, VkFence fence, VkSemaphore acq, int presentIdx)
 {
-	if (!cq::gOn) { vkb::submit(cbs, n, fence, acq, presentIdx); return; }
+	if (!cq::gOn) { vkb::submit(cbs, n, fence, acq, presentIdx, gfx::frameDone()); return; }
 	sealStores(true);
 	VkCommandBuffer c[2] = {cbs[0], n > 1 ? cbs[1] : VK_NULL_HANDLE};
-	cq::q([c, n, fence, acq, presentIdx] { vkb::submit(c, n, fence, acq, presentIdx); });
+	cq::q([c, n, fence, acq, presentIdx, done = gfx::frameDone()] { vkb::submit(c, n, fence, acq, presentIdx, done); });
 	cq::frameDone(gSerial);
 	cq::publish();
 	cq::waitFrame(gSerial - 1);   // the frame before is on the GPU: the game runs at most one frame ahead of the recording

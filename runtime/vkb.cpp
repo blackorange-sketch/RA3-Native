@@ -447,7 +447,7 @@ bool acquire(VkSemaphore signal, uint32_t& idx, VkImage& img, VkExtent2D& e, VkF
 	return true;
 }
 
-void submit(const VkCommandBuffer* cmds, uint32_t n, VkFence fence, VkSemaphore waitAcquire, int presentIdx)
+void submit(const VkCommandBuffer* cmds, uint32_t n, VkFence fence, VkSemaphore waitAcquire, int presentIdx, int64_t done)
 {
 	std::lock_guard<std::recursive_mutex> l(mu);
 	VkPipelineStageFlags ws = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
@@ -487,7 +487,7 @@ void submit(const VkCommandBuffer* cmds, uint32_t n, VkFence fence, VkSemaphore 
 		static uint32_t id = 0;
 		uint32_t thisId = ++id;
 		if (!thisId) thisId = ++id;
-		int64_t t = gfx::takePresentTime(thisId);
+		int64_t t = gfx::takePresentTime(thisId, done);
 		// every frame carries its id, so the screen reports its time; 0 asks for no particular time
 		pt.presentID = thisId; pt.desiredPresentTime = (uint64_t)t; pti.swapchainCount = 1; pti.pTimes = &pt; pi.pNext = &pti;
 	}

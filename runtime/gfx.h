@@ -21,15 +21,16 @@ bool isOwner();               // the calling thread currently has the context cu
 void release();               // the owning game thread gives the context up (end of frame) so another game thread can take it
 // per-frame hooks for the D3D layer (game thread)
 void beginFrame();
-void swap();                  // present the window surface (game thread, after it drew the frame)
+void swap(int64_t done);      // present the window surface (game thread, after it drew the frame); done: frameDone() of this frame
 void drawOverlay();           // paint the console picture over the current frame
 // frame pacing (launcher: FRAME PACING): framePace() at the game's Present notes when the frame was done; the swap
 // asks the screen to show it some time later (takePresentTime), on a steady cadence, so frames reach the screen
 // evenly. That time adapts: notePresented() reports when a frame could have been shown at the earliest, and the
 // delay grows to cover the slow frames and shrinks back when the GPU has room. noteSwap() measures how even (logged).
 void framePace();
+int64_t frameDone();                    // when framePace() was last called (game thread); 0: pacing off
 void noteSwap();
-int64_t takePresentTime(uint64_t id);   // the swap side: when to show frame `id` (CLOCK_MONOTONIC ns), 0: as soon as ready
+int64_t takePresentTime(uint64_t id, int64_t done);   // the swap side: when to show frame `id` (CLOCK_MONOTONIC ns), 0: as soon as ready
 void notePresented(uint64_t id, int64_t actual, int64_t earliest);   // the screen showed frame `id`; earliest 0: unknown
 void noteAcquire(int64_t ns);           // how long the frame waited for a free screen image (logged)
 void noteRefresh(int64_t ns);           // one refresh of the screen (ns)
@@ -47,7 +48,8 @@ inline bool vulkan() { return false; }
 inline bool isOwner() { return false; }
 inline void release() {}
 inline void beginFrame() {}
-inline void swap() {}
+inline int64_t frameDone() { return 0; }
+inline void swap(int64_t) {}
 inline void drawOverlay() {}
 inline void framePace() {}
 inline void noteSwap() {}

@@ -36,6 +36,6 @@ std::recursive_mutex& lock();   // held around queue use
 // the next swapchain image (signals `signal` when it may be written); false: none (window gone, swapchain rebuilt)
 bool acquire(VkSemaphore signal, uint32_t& idx, VkImage& img, VkExtent2D& ext, VkFormat& fmt, uint32_t& generation);
 // submits the command buffers (fence signalled when done); presentIdx >= 0: waits for waitAcquire, presents that image
-void submit(const VkCommandBuffer* cmds, uint32_t n, VkFence fence, VkSemaphore waitAcquire, int presentIdx);
+void submit(const VkCommandBuffer* cmds, uint32_t n, VkFence fence, VkSemaphore waitAcquire, int presentIdx, int64_t done);   // done: gfx::frameDone() of this frame
 #endif
 }

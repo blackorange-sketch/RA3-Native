@@ -2750,7 +2750,7 @@ static void presentImpl()
 	if (rec::active())
 	{
 		uint32_t info = passInfo();
-		rec::q([info] { const GLenum a[] = {GL_DEPTH, GL_STENCIL}; ::glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, a); gputime::frameEnd(info); uint64_t ts = nowUs(); gfx::swap(); gTSwap += nowUs() - ts; });
+		rec::q([info, done = gfx::frameDone()] { const GLenum a[] = {GL_DEPTH, GL_STENCIL}; ::glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, a); gputime::frameEnd(info); uint64_t ts = nowUs(); gfx::swap(done); gTSwap += nowUs() - ts; });
 		uint64_t tw0 = nowUs();
 		rec::endFrame();   // keeps at most one frame queued behind the one on the GPU thread
 		gTWaitRender += nowUs() - tw0;
@@ -2762,7 +2762,7 @@ static void presentImpl()
 			lastT = t; lastLim = lim;
 		}
 	}
-	else { const GLenum a[] = {GL_DEPTH, GL_STENCIL}; ::glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, a); gputime::frameEnd(passInfo()); uint64_t ts = nowUs(); gfx::swap(); gTSwap += nowUs() - ts; }
+	else { const GLenum a[] = {GL_DEPTH, GL_STENCIL}; ::glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, a); gputime::frameEnd(passInfo()); uint64_t ts = nowUs(); gfx::swap(gfx::frameDone()); gTSwap += nowUs() - ts; }
 	glErr("present");
 	gFrameNo++;
 	if (gFrameNo == 1) pinGameThread();
