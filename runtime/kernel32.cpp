@@ -391,6 +391,52 @@ static void noteWait(CPU* c, const char* what, uint32_t ms)
 		h.clear();
 	}
 }
+// Frame pacing: the game's limiter counts whole milliseconds (timeGetTime) and lets a frame go after 33 of them,
+// so it makes 30.3 frames a second (a log: the game finishes a frame every 33.00 ms). A 60 Hz screen shows 30:
+// the extra frames pile up in the swapchain until the queue blocks, and the frames come out uneven. At the first
+// SleepEx of each wait the limiter thread waits until one period (33.333 ms) after the last frame it let go; the
+// limiter's own check then passes. If the game skips its wait on many frames (a limiter that catches up on its
+// own schedule), holding would only make it burst: the hold turns itself off.
+static int64_t limNs() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+static int64_t gHoldRelease = 0, gHoldLastExit = 0;
+static std::atomic<int> gHoldWaited{0};
+static std::atomic<bool> gHoldOff{false};
+static bool limiterHold()
+{
+	static const bool off = access("/sdcard/ra3_nolimiterhold", F_OK) == 0;
+	if (off || gHoldOff || gFps60b || !rt::config.framePacing) return false;
+	int64_t now = limNs(), P = gFps60 ? 16666667 : 33333333;
+	if (now - gHoldLastExit > 3000000)
+	{
+		// the first call of this wait
+		int64_t dl = gHoldRelease + P;
+		if (gHoldRelease && now < dl && dl - now <= P) std::this_thread::sleep_for(std::chrono::nanoseconds(dl - now));
+		int64_t after = limNs();
+		gLimWait += (uint64_t)(after - now) / 1000; gLimWaitTotal += (uint64_t)(after - now) / 1000;   // the perf line's limiter wait
+		gHoldRelease = gHoldRelease && after <= dl + 2000000 ? dl : after;
+		gHoldWaited++;
+	}
+	else std::this_thread::sleep_for(std::chrono::microseconds(250));
+	gHoldLastExit = limNs();
+	return true;
+}
+namespace rt
+{
+void limiterFrameDone()
+{
+	static int frames = 0, noWait = 0, held = 0;
+	if (gHoldOff || !rt::config.framePacing) return;
+	int w = gHoldWaited.exchange(0);
+	frames++;
+	if (w) held++; else noWait++;
+	if (frames == 300)
+	{
+		log("pacing: the game's limiter held to %.3f ms in %d of 300 frames, %d frames did not wait", (gFps60 ? 16666667 : 33333333) / 1e6, held, noWait);
+		if (noWait > 90) { gHoldOff = true; log("pacing: the limiter skips its wait too often, holding turned off"); }
+		frames = noWait = held = 0;
+	}
+}
+}
 IMP_STD(K, Sleep, 1) { noteWait(c, "Sleep", ARG(0)); std::this_thread::sleep_for(std::chrono::milliseconds(ARG(0))); }
 IMP_STD(K, SleepEx, 2)
 {
@@ -399,6 +445,7 @@ IMP_STD(K, SleepEx, 2)
 	limiterHeadroom(c);
 	// the frame limiter spins on SleepEx(0) + timeGetTime until the frame time is reached: 1 ms naps there save power
 	bool limiter = guest::load<uint32_t>(c->r[ESP] + 12) == gb::LimiterRet;
+	if (limiter && !ms && limiterHold()) { SET(0); return; }
 	if (ms) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
 	// (frame pacing: 0.25 ms naps, so a frame starts within a quarter ms of the limiter's time, not up to 1 ms late)
 	else std::this_thread::sleep_for(std::chrono::microseconds(limiter ? (rt::config.framePacing ? 250 : 1000) : 100));

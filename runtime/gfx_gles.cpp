@@ -377,6 +377,7 @@ void framePace()
 {
 	static const bool off = access("/sdcard/ra3_nopacing", F_OK) == 0;
 	if (off || !::rt::config.framePacing) return;
+	::rt::limiterFrameDone();
 	std::lock_guard<std::mutex> l(paceMu);
 	int64_t now = nowNs(), P = periodNs();
 	if (lastDone && now - lastDone < 3 * P)
