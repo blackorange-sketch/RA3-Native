@@ -2371,8 +2371,8 @@ void present()
 	rt::waitWhileBackground();   // app in the background: hold the game here (game logic, timers and audio stop)
 	uint64_t t0 = nowUs();
 	rt::fpsPinTick();
+	gfx::framePace();   // the frame is done now (before presentImpl: in Vulkan it submits the frame itself)
 	presentImpl();
-	gfx::framePace();
 	gTPresent += nowUs() - t0;
 	static uint64_t start = 0; static uint32_t f0 = 0;
 	uint64_t t = nowUs();
