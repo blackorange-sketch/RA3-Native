@@ -461,9 +461,32 @@ void submit(const VkCommandBuffer* cmds, uint32_t n, VkFence fence, VkSemaphore 
 	VkPresentTimesInfoGOOGLE pti{VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE};
 	if (gDisplayTiming)
 	{
+		// the past frames: when the screen showed them, and the earliest it could have; the refresh of the screen
+		static PFN_vkGetPastPresentationTimingGOOGLE past =
+			(PFN_vkGetPastPresentationTimingGOOGLE)vkGetDeviceProcAddr(dev, "vkGetPastPresentationTimingGOOGLE");
+		static PFN_vkGetRefreshCycleDurationGOOGLE cycle =
+			(PFN_vkGetRefreshCycleDurationGOOGLE)vkGetDeviceProcAddr(dev, "vkGetRefreshCycleDurationGOOGLE");
+		static uint64_t frames = 0;
+		if (cycle && frames++ % 300 == 0)
+		{
+			VkRefreshCycleDurationGOOGLE rc{};
+			if (cycle(dev, swap, &rc) == VK_SUCCESS) gfx::noteRefresh((int64_t)rc.refreshDuration);
+		}
+		if (past)
+		{
+			VkPastPresentationTimingGOOGLE pts[16];
+			uint32_t n = 16;
+			VkResult pr = past(dev, swap, &n, pts);
+			if (pr == VK_SUCCESS || pr == VK_INCOMPLETE)
+				for (uint32_t i = 0; i < n; i++)
+					gfx::notePresented(pts[i].presentID, (int64_t)pts[i].actualPresentTime, (int64_t)pts[i].earliestPresentTime);
+		}
 		static uint32_t id = 0;
-		int64_t t = gfx::takePresentTime();
-		if (t) { pt.presentID = ++id; pt.desiredPresentTime = (uint64_t)t; pti.swapchainCount = 1; pti.pTimes = &pt; pi.pNext = &pti; }
+		uint32_t thisId = ++id;
+		if (!thisId) thisId = ++id;
+		int64_t t = gfx::takePresentTime(thisId);
+		// every frame carries its id, so the screen reports its time; 0 asks for no particular time
+		pt.presentID = thisId; pt.desiredPresentTime = (uint64_t)t; pti.swapchainCount = 1; pti.pTimes = &pt; pi.pNext = &pti;
 	}
 	VkResult r = vkQueuePresentKHR(queue, &pi);
 	gfx::noteSwap();

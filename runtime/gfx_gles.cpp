@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <chrono>
 #include <condition_variable>
+#include <cstring>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -273,15 +274,76 @@ void swap()
 {
 	if (vkMode) return;
 	if (!ownerIsGame || surf == EGL_NO_SURFACE) return;
+	// frame pacing: ask for the screen time of this frame; EGL_ANDROID_get_frame_timestamps tells when the past
+	// frames reached the screen, when their GPU work finished, and the refresh of the screen
+	typedef EGLBoolean (*PresTime)(EGLDisplay, EGLSurface, int64_t);
+	typedef EGLBoolean (*NextId)(EGLDisplay, EGLSurface, uint64_t*);
+	typedef EGLBoolean (*FrameTs)(EGLDisplay, EGLSurface, uint64_t, EGLint, const EGLint*, int64_t*);
+	typedef EGLBoolean (*CompTiming)(EGLDisplay, EGLSurface, EGLint, const EGLint*, int64_t*);
+	const EGLint kTimestamps = 0x3430, kCompositeInterval = 0x3432, kRenderingComplete = 0x3435, kDisplayPresent = 0x343A;
+	static PresTime pt = (PresTime)eglGetProcAddress("eglPresentationTimeANDROID");
+	static NextId nextId = nullptr;
+	static FrameTs frameTs = nullptr;
+	static CompTiming compTiming = nullptr;
+	static bool init = false;
+	if (!init)
 	{
-		typedef EGLBoolean (*PresTime)(EGLDisplay, EGLSurface, int64_t);
-		static PresTime pt = (PresTime)eglGetProcAddress("eglPresentationTimeANDROID");
-		static bool logged = false;
-		if (!logged) { logged = true; ::rt::log("pacing: EGL presentation time %s", pt ? "available" : "not available"); }
-		int64_t t = takePresentTime();
-		if (pt && t) pt(dpy, surf, t);
+		init = true;
+		const char* ex = eglQueryString(dpy, EGL_EXTENSIONS);
+		if (ex && strstr(ex, "EGL_ANDROID_get_frame_timestamps"))
+		{
+			nextId = (NextId)eglGetProcAddress("eglGetNextFrameIdANDROID");
+			frameTs = (FrameTs)eglGetProcAddress("eglGetFrameTimestampsANDROID");
+			compTiming = (CompTiming)eglGetProcAddress("eglGetCompositorTimingANDROID");
+		}
+		::rt::log("pacing: EGL presentation time %s, frame timestamps %s", pt ? "available" : "not available",
+			nextId && frameTs ? "available" : "not available");
 	}
+	static EGLSurface tsSurf = EGL_NO_SURFACE;
+	static bool tsOn = false;
+	if (surf != tsSurf)
+	{
+		tsSurf = surf;
+		tsOn = nextId && frameTs && eglSurfaceAttrib(dpy, surf, kTimestamps, EGL_TRUE);
+	}
+	uint64_t id = 0;
+	if (tsOn && !nextId(dpy, surf, &id)) id = 0;
+	// past frames: up to 16 back, the ones the screen has shown by now
+	static uint64_t pendIds[16];
+	static int pendN = 0;
+	static uint64_t swaps = 0;
+	if (tsOn)
+	{
+		int keep = 0;
+		for (int i = 0; i < pendN; i++)
+		{
+			const EGLint names[2] = {kDisplayPresent, kRenderingComplete};
+			int64_t v[2] = {-2, -2};
+			bool ok = frameTs(dpy, surf, pendIds[i], 2, names, v);
+			if (ok && v[0] == -2) { pendIds[keep++] = pendIds[i]; continue; }   // not shown yet
+			if (ok && v[0] > 0)
+			{
+				// GPU finished + about one refresh to compose: the earliest the frame could have been shown
+				int64_t earliest = v[1] > 0 ? v[1] + 4000000 : 0;
+				notePresented(pendIds[i], v[0], earliest);
+			}
+		}
+		pendN = keep;
+		if (compTiming && swaps++ % 300 == 0)
+		{
+			const EGLint n = kCompositeInterval;
+			int64_t r = 0;
+			if (compTiming(dpy, surf, 1, &n, &r) && r > 0) noteRefresh(r);
+		}
+	}
+	int64_t t = takePresentTime(id);
+	if (pt && t) pt(dpy, surf, t);
 	eglSwapBuffers(dpy, surf);
+	if (id)
+	{
+		if (pendN == 16) { std::move(pendIds + 1, pendIds + 16, pendIds); pendN--; }
+		pendIds[pendN++] = id;
+	}
 	noteSwap();
 }
 
@@ -316,24 +378,116 @@ void framePace()
 	paceQ[(paceHead + paceN) % 8] = nowNs();
 	paceN++;
 }
-int64_t takePresentTime()
+// Adaptive delay (like Android's Swappy): offs is the time from "the game finished the frame" to "show it". It
+// starts at 2/3 of a frame. The swap side learns from each shown frame how soon it could have been shown
+// (earliest - done): offs grows at once to the slow frames (90th percentile + 2 ms) and shrinks by 1 ms a second
+// when the GPU has room. Each frame asks for the previous one's time + one frame while that stays near done + offs,
+// so frames keep a steady cadence across small changes of the game's timing. With the screen's refresh known, the
+// time is half a refresh before a refresh, so the compositor never flips between two refreshes.
+struct Pending { uint64_t id; int64_t done, want; };
+static Pending pend[16];
+static int64_t offs = 0, lastWant = 0, refresh = 0, phase = 0;
+static int64_t lat[64];
+static int latN = 0, latPos = 0;
+static uint64_t shown = 0, missed = 0, gotEarliest = 0, sinceGrow = 0;
+static int64_t lastActual = 0, sumGap = 0, worstGap = 0;
+static uint64_t gaps = 0, evenGaps = 0;
+static bool displayStats = false;
+
+int64_t takePresentTime(uint64_t id)
 {
-	int64_t t;
+	std::lock_guard<std::mutex> l(paceMu);
+	if (!paceN) return 0;
+	int64_t t = paceQ[paceHead]; paceHead = (paceHead + 1) % 8; paceN--;
+	int64_t P = periodNs();
+	if (!offs) offs = P * 2 / 3;
+	int64_t want = t + offs;
+	if (lastWant)
 	{
-		std::lock_guard<std::mutex> l(paceMu);
-		if (!paceN) return 0;
-		t = paceQ[paceHead]; paceHead = (paceHead + 1) % 8; paceN--;
+		int64_t nom = lastWant + P;   // keep the cadence while it stays near done + offs
+		if (want > nom - P / 2 && want < nom + P / 4) want = nom;
 	}
-	// 2/3 of a frame after the game finished it: room for the GPU (about 10-20 ms here)
-	int64_t want = t + periodNs() * 2 / 3;
-	static uint64_t n = 0, late = 0;
-	bool isLate = want < nowNs() + 1000000;
-	if (isLate) late++;
-	if (++n % 1800 == 0) { ::rt::log("pacing: %llu of the last 1800 frames finished too late for their screen time", (unsigned long long)late); late = 0; }
-	return isLate ? 0 : want;
+	if (refresh > 0 && phase)
+	{
+		int64_t k = (want - phase + refresh - 1) / refresh;   // the first refresh at or after want
+		if (want < phase) k = -((phase - want) / refresh);
+		want = phase + k * refresh - refresh / 2;
+	}
+	lastWant = want;
+	if (id) pend[id % 16] = {id, t, want};
+	return want > nowNs() + 1000000 ? want : 0;
 }
+
+void notePresented(uint64_t id, int64_t actual, int64_t earliest)
+{
+	std::lock_guard<std::mutex> l(paceMu);
+	if (actual <= 0) return;
+	phase = actual;   // refreshes happen at actual + k * refresh
+	Pending p = pend[id % 16];
+	if (p.id != id) return;
+	int64_t P = periodNs(), R = refresh > 0 ? refresh : 8333333;
+	shown++;
+	bool late = actual > p.want + R;
+	if (late) missed++;
+	// how even the frames reach the screen (the real screen times)
+	if (lastActual)
+	{
+		int64_t g = actual - lastActual;
+		gaps++; sumGap += g; worstGap = std::max(worstGap, g);
+		if (std::abs(g - P) < 2000000) evenGaps++;
+	}
+	lastActual = actual;
+	displayStats = true;
+	sinceGrow++;
+	// a driver that only repeats the screen time as "earliest" tells nothing about the GPU's room
+	if (earliest > 0 && !late && earliest + 1000000 >= actual) earliest = 0;
+	if (earliest > 0)
+	{
+		gotEarliest++;
+		lat[latPos] = earliest - p.done; latPos = (latPos + 1) % 64; if (latN < 64) latN++;
+		if (latN >= 8 && (late || shown % 30 == 0))
+		{
+			int64_t s[64];
+			std::copy(lat, lat + latN, s);
+			std::sort(s, s + latN);
+			int64_t target = std::min(std::max(s[latN * 9 / 10] + 2000000, P / 3), 2 * P);   // more would wait on swapchain images
+			if (target > offs) { offs = target; sinceGrow = 0; }
+			else if (sinceGrow >= 30) offs = std::max(target, offs - 1000000);
+		}
+	}
+	else if (late)
+	{
+		offs = std::min(std::max(offs, actual - p.done + 2000000), 2 * P);
+		sinceGrow = 0;
+	}
+	else if (sinceGrow >= 30 && shown % 30 == 0)
+		offs = std::max(P / 3, offs - 500000);   // no earliest times: creep down until a frame misses
+	if (shown % 1800 == 0)
+	{
+		::rt::log("pacing: screen %.0f Hz%s, frames shown %.1f ms after the game finished them, %llu of 1800 later than asked",
+			refresh > 0 ? 1e9 / refresh : 0.0,
+			refresh > 0 && (std::llabs((P + refresh / 2) / refresh * refresh - P) > 500000) ? " (not a multiple of the game's rate: uneven)" : "",
+			offs / 1e6, (unsigned long long)missed);
+		::rt::log("pacing: frames reach the screen every %.2f ms on average, %.0f%% within 2 ms of %.1f ms, longest %.1f ms%s",
+			gaps ? sumGap / 1e6 / gaps : 0.0, gaps ? 100.0 * evenGaps / gaps : 0.0, P / 1e6, worstGap / 1e6,
+			gotEarliest ? "" : " (no earliest times)");
+		missed = gaps = evenGaps = 0; sumGap = worstGap = 0; gotEarliest = 0;
+	}
+}
+
+void noteRefresh(int64_t ns)
+{
+	std::lock_guard<std::mutex> l(paceMu);
+	if (ns > 0 && std::llabs(ns - refresh) > 100000)
+	{
+		refresh = ns;
+		::rt::log("pacing: screen refresh %.1f Hz", 1e9 / ns);
+	}
+}
+
 void noteSwap()
 {
+	if (displayStats) return;   // the real screen times are logged instead
 	static int64_t last = 0;
 	static uint64_t n = 0, even = 0, sum = 0, worst = 0;
 	int64_t now = nowNs();

@@ -24,11 +24,14 @@ void beginFrame();
 void swap();                  // present the window surface (game thread, after it drew the frame)
 void drawOverlay();           // paint the console picture over the current frame
 // frame pacing (launcher: FRAME PACING): framePace() at the game's Present notes when the frame was done; the swap
-// asks the screen to show it a fixed time later (takePresentTime), so frames reach the screen evenly; noteSwap() at
-// the real swap / present measures how even (logged)
+// asks the screen to show it some time later (takePresentTime), on a steady cadence, so frames reach the screen
+// evenly. That time adapts: notePresented() reports when a frame could have been shown at the earliest, and the
+// delay grows to cover the slow frames and shrinks back when the GPU has room. noteSwap() measures how even (logged).
 void framePace();
 void noteSwap();
-int64_t takePresentTime();   // the swap side: when to show the next frame (CLOCK_MONOTONIC ns), 0: as soon as ready
+int64_t takePresentTime(uint64_t id);   // the swap side: when to show frame `id` (CLOCK_MONOTONIC ns), 0: as soon as ready
+void notePresented(uint64_t id, int64_t actual, int64_t earliest);   // the screen showed frame `id`; earliest 0: unknown
+void noteRefresh(int64_t ns);           // one refresh of the screen (ns)
 #else
 inline void setWindow(void*) {}
 inline bool ready() { return false; }
@@ -47,6 +50,8 @@ inline void swap() {}
 inline void drawOverlay() {}
 inline void framePace() {}
 inline void noteSwap() {}
-inline int64_t takePresentTime() { return 0; }
+inline int64_t takePresentTime(uint64_t) { return 0; }
+inline void notePresented(uint64_t, int64_t, int64_t) {}
+inline void noteRefresh(int64_t) {}
 #endif
 }
