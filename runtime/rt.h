@@ -54,6 +54,7 @@ bool verbose();                 // extra diagnostics: enabled by creating /sdcar
 uint64_t heapLiveBytes();
 uint64_t limiterWaitUs();
 uint64_t limiterWaitTotalUs();   // monotonic
+void pinGameThreadEarly();       // the game's main thread to the fast cores, before it loads (d3d9_gl.cpp)
 // app in the background (another app opened, screen off): the game thread waits in Present and the game clock stops
 void setBackground(bool bg);
 bool background();

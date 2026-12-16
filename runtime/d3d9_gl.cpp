@@ -2405,6 +2405,9 @@ static void pinGameThread()
 	// are left to Android. Fast cores by the kernel's cpu_capacity (how much work a core does per clock and at its top
 	// clock): on Helio G85/G88/G99-like chips the small cores clock nearly as high as the two big ones (1.8 vs 2.0 GHz),
 	// so the clock alone picked all eight cores and the pinning did nothing.
+	// once, from the game's main thread: at its start (the loading runs there too), or at the first frame
+	static std::atomic<bool> done{false};
+	if (done.exchange(true)) return;
 	if (access("/sdcard/ra3_nopin", F_OK) == 0) { log("perf: no fast-core pinning (/sdcard/ra3_nopin)"); return; }
 	unsigned long freq[16] = {0}, cap[16] = {0}, maxF = 0, maxC = 0; int ncpu = 0;
 	for (int i = 0; i < 16; i++)
@@ -2925,6 +2928,7 @@ namespace d3d
 bool rtIsBack(Obj* rt) { return glr::isBack(rt); }
 void rtTargetSize(Obj* rt, uint32_t& w, uint32_t& h) { glr::targetSize(rt, w, h); }
 }
+namespace rt { void pinGameThreadEarly() { d3d::glr::pinGameThread(); } }
 #else   // not Android: no renderer
 namespace d3d
 {
@@ -2944,6 +2948,7 @@ void destroy(Obj*) {}
 }
 namespace ui { void uiUnmapImpl(int&, int&) {} }
 }
+namespace rt { void pinGameThreadEarly() {} }
 #endif
 namespace rt { void uiUnmap(int& x, int& y) { d3d::ui::uiUnmapImpl(x, y); } }
 

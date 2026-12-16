@@ -241,6 +241,8 @@ int launch(const std::string& gameFile)
 			log("fps60: client frame-rate cap raised to %u (logic stays at 15 Hz)%s", cap, access("/sdcard/ra3_fpsnopin", F_OK) == 0 ? ", frames per logic frame not pinned" : "");
 		}
 	}
+	// the main thread loads the game before its first frame: fast cores (and the profiler) from the start
+	pinGameThreadEarly();
 	callGuest(&cpu, imageEntry, {});
 	log("entry returned, eax=%08x", cpu.r[EAX]);
 	return (int)cpu.r[EAX];
