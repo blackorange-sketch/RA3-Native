@@ -23,6 +23,11 @@ void release();               // the owning game thread gives the context up (en
 void beginFrame();
 void swap();                  // present the window surface (game thread, after it drew the frame)
 void drawOverlay();           // paint the console picture over the current frame
+// frame pacing (launcher: FRAME PACING): the game thread, after its Present, waits so that frames start a fixed
+// period apart (1/30 s, or 1/60 with the 60 fps experiment), as a PC's V-sync makes them; noteSwap() at the real
+// swap / present measures how even the frames reach the screen (logged)
+void framePace();
+void noteSwap();
 #else
 inline void setWindow(void*) {}
 inline bool ready() { return false; }
@@ -39,5 +44,7 @@ inline void release() {}
 inline void beginFrame() {}
 inline void swap() {}
 inline void drawOverlay() {}
+inline void framePace() {}
+inline void noteSwap() {}
 #endif
 }

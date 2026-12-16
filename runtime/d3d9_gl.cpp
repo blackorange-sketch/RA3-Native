@@ -2372,6 +2372,7 @@ void present()
 	uint64_t t0 = nowUs();
 	rt::fpsPinTick();
 	presentImpl();
+	gfx::framePace();
 	gTPresent += nowUs() - t0;
 	static uint64_t start = 0; static uint32_t f0 = 0;
 	uint64_t t = nowUs();

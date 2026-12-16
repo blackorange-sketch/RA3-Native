@@ -11,7 +11,9 @@
 #define gettid() ((int)syscall(SYS_gettid))
 #endif
 
+#include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -272,6 +274,7 @@ void swap()
 	if (vkMode) return;
 	if (!ownerIsGame || surf == EGL_NO_SURFACE) return;
 	eglSwapBuffers(dpy, surf);
+	noteSwap();
 }
 
 void drawOverlay()
@@ -282,3 +285,55 @@ void drawOverlay()
 }
 }   // namespace gfx
 #endif
+
+// ---- frame pacing
+namespace rt { extern bool gFps60; }
+namespace gfx
+{
+static int64_t nowNs() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+static int64_t periodNs() { return ::rt::gFps60 ? 16666667 : 33333333; }
+void framePace()
+{
+	static const bool off = access("/sdcard/ra3_nopacing", F_OK) == 0;
+	if (off || !::rt::config.framePacing) return;
+	static int64_t next = 0;
+	static uint64_t waits = 0, waitNs = 0, resyncs = 0, frames = 0;
+	const int64_t P = periodNs();
+	int64_t now = nowNs();
+	if (!next || now > next + P) { if (next) resyncs++; next = now; }   // late by a whole frame (loading, a hitch): start again here
+	else if (now < next)
+	{
+		// sleep to just before the start, then the last ~0.3 ms in short naps (a sleep can overshoot by a fraction of a ms)
+		if (next - now > 600000) std::this_thread::sleep_for(std::chrono::nanoseconds(next - now - 300000));
+		while (nowNs() < next) std::this_thread::sleep_for(std::chrono::microseconds(50));
+		waits++; waitNs += (uint64_t)(next - now);
+	}
+	next += P;
+	if (++frames % 1800 == 0)
+	{
+		::rt::log("pacing: frames start every %.2f ms; waited in %llu of the last 1800 (avg %.2f ms), started again %llu times",
+			P / 1e6, (unsigned long long)waits, waits ? waitNs / 1e6 / waits : 0.0, (unsigned long long)resyncs);
+		waits = waitNs = resyncs = 0;
+	}
+}
+void noteSwap()
+{
+	static int64_t last = 0;
+	static uint64_t n = 0, even = 0, sum = 0, worst = 0;
+	int64_t now = nowNs();
+	if (last)
+	{
+		int64_t d = now - last, P = periodNs();
+		n++; sum += (uint64_t)d;
+		if (std::abs(d - P) < 2000000) even++;
+		worst = std::max<uint64_t>(worst, (uint64_t)d);
+		if (n == 900)
+		{
+			::rt::log("pacing: frames reach the screen every %.2f ms on average, %.0f%% within 2 ms of %.1f ms, longest %.1f ms",
+				sum / 1e6 / n, 100.0 * even / n, P / 1e6, worst / 1e6);
+			n = even = sum = worst = 0;
+		}
+	}
+	last = now;
+}
+}

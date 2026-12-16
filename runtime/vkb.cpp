@@ -4,6 +4,7 @@
 #define VK_USE_PLATFORM_ANDROID_KHR
 #include <vulkan/vulkan.h>
 #include "vkb.h"
+#include "gfx.h"
 #include "rt.h"
 #include <algorithm>
 #include <cstring>
@@ -447,6 +448,7 @@ void submit(const VkCommandBuffer* cmds, uint32_t n, VkFence fence, VkSemaphore 
 	VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
 	pi.waitSemaphoreCount = 1; pi.pWaitSemaphores = &semDone[idx]; pi.swapchainCount = 1; pi.pSwapchains = &swap; pi.pImageIndices = &idx;
 	VkResult r = vkQueuePresentKHR(queue, &pi);
+	gfx::noteSwap();
 	if (r == VK_ERROR_OUT_OF_DATE_KHR) dirty = true;
 	else if (r == VK_SUBOPTIMAL_KHR && rot) orientationCheck();
 }

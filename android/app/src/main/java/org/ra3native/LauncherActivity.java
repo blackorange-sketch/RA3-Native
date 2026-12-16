@@ -314,6 +314,7 @@ public class LauncherActivity extends Activity {
                 "render_scale", new String[]{"GAME SETTING", "AUTO", "100%", "85%", "75%", "67%", "50%"}, new int[]{0, -1, 100, 85, 75, 67, 50}, 0);
         listRow(pg, "UPSCALER", "How the picture is enlarged to the screen: SGSR (made for Snapdragon, sharp, cheap), FSR 1 (AMD, two passes), BILINEAR (soft)",
                 "upscaler", new String[]{"BILINEAR", "SGSR", "FSR 1"}, new int[]{0, 1, 2}, 1);
+        toggleRow(pg, "FRAME PACING", "Every frame stays on the screen for the same time, as with V-sync on a PC: steadier motion at 30 FPS. Off: each frame shows as soon as it is ready", "frame_pacing", true);
         toggleRow(pg, "ANTI-ALIASING (FXAA)", "Smooths the jagged edges of units, buildings and terrain. Only the 3D: the interface and text stay sharp. One light pass on the GPU", "fxaa", false);
         toggleRow(pg, "WIDE SCREEN", "The game fills the whole screen instead of 16:9 (more of the map, buttons on top)", "wide_screen", false);
         toggleRow(pg, "VULKAN RENDERER", "Experimental: draws with Vulkan instead of OpenGL ES (off: OpenGL ES)", "vulkan", vulkanDefault());
@@ -1169,6 +1170,7 @@ public class LauncherActivity extends Activity {
         cfg.append("renderer=").append(prefs.getBoolean("vulkan", vulkanDefault()) ? "vulkan" : "opengl").append('\n');
         cfg.append("render_scale=").append(prefs.getInt("render_scale", 0)).append('\n');
         cfg.append("upscaler=").append(prefs.getInt("upscaler", 1)).append('\n');
+        cfg.append("frame_pacing=").append(prefs.getBoolean("frame_pacing", true) ? 1 : 0).append('\n');
         cfg.append("fxaa=").append(prefs.getBoolean("fxaa", false) ? 1 : 0).append('\n');
         cfg.append("perf_overlay=").append(prefs.getBoolean("perf_overlay", false) ? 1 : 0).append('\n');
         cfg.append("fast_shaders=").append(prefs.getBoolean("fast_shaders", false) ? 1 : 0).append('\n');

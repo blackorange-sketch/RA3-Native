@@ -1,3 +1,5 @@
+#include <dlfcn.h>
+namespace rt { extern bool gFps60; }
 #include "game_build.h"
 #include <chrono>
 // Android shell: NativeActivity glue, storage permission, game discovery, on-screen log console.
@@ -772,7 +774,16 @@ int32_t onInput(android_app*, AInputEvent* ev)
 
 void onCmd(android_app* app, int32_t cmd)
 {
-	if (cmd == APP_CMD_INIT_WINDOW) { window = app->window; gfx::setWindow(window); dirty = true; }
+	if (cmd == APP_CMD_INIT_WINDOW)
+	{
+		window = app->window;
+		// Android 11+: the picture changes 30 (or 60) times a second, so the display runs at a multiple of it (no
+		// 144 Hz, where 30 fps frames would stay 4 and 5 refreshes in turn)
+		typedef int32_t (*SetFrameRate)(ANativeWindow*, float, int8_t);
+		static SetFrameRate sfr = (SetFrameRate)dlsym(RTLD_DEFAULT, "ANativeWindow_setFrameRate");
+		if (sfr && window && rt::config.framePacing) { int32_t r = sfr(window, rt::gFps60 ? 60.f : 30.f, 1); rt::log("pacing: window frame rate %d fps (%d)", rt::gFps60 ? 60 : 30, r); }
+		gfx::setWindow(window); dirty = true;
+	}
 	if (cmd == APP_CMD_TERM_WINDOW) { gfx::setWindow(nullptr); window = nullptr; }
 	// another app in front / home / screen off: pause the game until it is visible again
 	if (cmd == APP_CMD_PAUSE && started) rt::setBackground(true);
@@ -817,6 +828,7 @@ void android_main(android_app* app)
 			else if (k == "device") rt::log("launcher: phone state at start: %s", v.c_str());
 			else if (k == "fast_shaders") rt::config.fastShaders = v == "1";
 			else if (k == "render_scale") { int s = atoi(v.c_str()); rt::config.renderScale = s == -1 ? -1 : s >= 25 && s <= 100 ? s : 0; }
+			else if (k == "frame_pacing") rt::config.framePacing = atoi(v.c_str()) != 0;
 			else if (k == "fxaa") rt::config.fxaa = atoi(v.c_str()) != 0;
 			else if (k == "upscaler") { int u = atoi(v.c_str()); rt::config.upscaler = u >= 0 && u <= 2 ? u : 1; }
 			else if (k == "wide_screen") rt::config.wideScreen = v == "1";
