@@ -24,7 +24,22 @@ uint32_t imageBase, imageEntry;
 std::vector<std::pair<uint32_t, uint32_t>> imageSections;
 
 static FILE* logFp;
+static FILE* shortFp;
 static std::mutex logMu;
+static char shortPath[512];
+const char* shortLogPath() { return shortPath; }
+
+// The short log (ra3_native*_short.log, rewritten each start): only the lines that tell how a run went (the
+// launcher's settings, speed, pacing, the GPU clock, errors), a few KB to send instead of the whole log.
+static bool shortLine(const char* b)
+{
+	static const char* const keep[] = {"build ", "launcher:", "renderer:", "render resolution:", "pacing:", "perf:", "vulkan perf: GPU",
+		"gpu clock:", "gpu clock cap:", "fps60", "wide:", "FATAL", "watchdog:", "app in the", "d3d9: Present #1", "vulkan: Adreno",
+		"vulkan: swapchain", "vulkan: shaders", "vulkan: pipeline cache", "mem:", "threads:"};
+	for (const char* k : keep)
+		if (!strncmp(b, k, strlen(k))) return true;
+	return strstr(b, "failed") && !strncmp(b, "vulkan", 6);
+}
 
 void (*logHook)(const char*) = nullptr;
 void log(const char* f, ...)
@@ -41,6 +56,18 @@ void log(const char* f, ...)
 	if (strncmp(buf, "build ", 6) != 0) snprintf(ts, sizeof ts, "[%7.3f] ", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
 	fprintf(stderr, "%s%s\n", ts, buf);
 	if (logFp) { fprintf(logFp, "%s%s\n", ts, buf); fflush(logFp); }
+	if (!config.logFile.empty() && shortLine(buf))
+	{
+		if (!shortFp)
+		{
+			std::string sp = config.logFile;
+			size_t dot = sp.rfind(".log");
+			sp = dot == std::string::npos ? sp + "_short" : sp.substr(0, dot) + "_short.log";
+			snprintf(shortPath, sizeof shortPath, "%s", sp.c_str());
+			shortFp = fopen(shortPath, "w");
+		}
+		if (shortFp) { fprintf(shortFp, "%s%s\n", ts, buf); fflush(shortFp); }
+	}
 	if (logHook) logHook(buf);
 }
 

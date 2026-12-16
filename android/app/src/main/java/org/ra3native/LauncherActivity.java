@@ -328,7 +328,7 @@ public class LauncherActivity extends Activity {
         // SYSTEM
         pg = tabPages[3]; curReset = resetters.get(3);
         toggleRow(pg, "CHECK FOR UPDATES", "At the start, looks for a new stable version on GitHub and offers to download it", "update_check", true);
-        toggleRow(pg, "LOG FILE", "Writes /sdcard/" + (BuildConfig.STEAM ? "ra3_native_steam.log" : "ra3_native.log") + " for bug reports", "log", logDefault());
+        toggleRow(pg, "LOG FILE", "Writes /sdcard/" + (BuildConfig.STEAM ? "ra3_native_steam.log" : "ra3_native.log") + " for bug reports, and a short copy, " + (BuildConfig.STEAM ? "ra3_native_steam_short.log" : "ra3_native_short.log") + " (a few KB: settings, speed, frame pacing, errors)", "log", logDefault());
 
         for (int i = 0; i < TABS.length; i++) if (!resetters.get(i).isEmpty()) resetButton(tabPages[i], i);
         curReset = null;

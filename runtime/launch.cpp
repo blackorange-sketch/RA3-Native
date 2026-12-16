@@ -28,6 +28,9 @@ static void emit(const char* s)
 {
 	if (!config.logFile.empty())
 		if (int fd = open(config.logFile.c_str(), O_WRONLY | O_APPEND | O_CREAT, 0666); fd >= 0) { write(fd, s, strlen(s)); close(fd); }
+	// a crash goes to the short log too (its path is set by the first log line)
+	if (const char* sp = shortLogPath(); sp[0])
+		if (int fd = open(sp, O_WRONLY | O_APPEND | O_CREAT, 0666); fd >= 0) { write(fd, s, strlen(s)); close(fd); }
 	if (logHook) logHook(s);
 	fputs(s, stderr);
 }
