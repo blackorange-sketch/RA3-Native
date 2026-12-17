@@ -872,6 +872,7 @@ struct Probe
 	VkBuffer buf = VK_NULL_HANDLE; VmaAllocation mem = VK_NULL_HANDLE; uint8_t* map = nullptr;
 	uint64_t serial = 0;                 // the frame it was recorded in
 } gPb;
+Obj* texOwner(Obj* o);
 bool probing() { return gPb.frame && glr::frameNo() == gPb.frame; }
 void probeArm()
 {
