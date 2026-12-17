@@ -5,3 +5,4 @@ build/
 out*
 runtime/build_id.h
 runtime/steam_ifaces.inc
+tests/lift-stats.txt
