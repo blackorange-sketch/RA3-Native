@@ -1,6 +1,7 @@
 // Direct3D 9 shader byte code (vs/ps 2.0 and 3.0) -> GLSL ES 3.00 translator.
 // Pure C++ (no GL, no guest memory), so it can be unit-tested on the host with every shader of the game.
 #pragma once
+#include <unistd.h>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -645,6 +646,16 @@ inline bool translate(const uint8_t* bytes, size_t n, ShaderInfo& si)
 	return true;
 }
 
+// The same triangle drawn through two vertex shaders (another effect, or the merged-draw variant that takes World from
+// the instance) must land on the same depth to the last bit, as it does in Direct3D: the game draws surfaces over each
+// other and relies on it. Left alone, the compilers fuse multiplies and adds differently in each shader, and parts of a
+// surface lose the depth test to the one it coincides with. /sdcard/ra3_noinvariant: off (A/B check).
+inline bool invariantPos()
+{
+	static const bool on = [] { bool off = access("/sdcard/ra3_noinvariant", F_OK) == 0; ::rt::log("shaders: exact vertex positions %s", off ? "off (ra3_noinvariant)" : "on"); return !off; }();
+	return on;
+}
+
 // Complete GLSL source. For a pixel shader, `vsOuts` lists the varyings the matching vertex shader writes; the others
 // are declared as plain zero-initialised globals so that the program links.
 inline std::string compose(const ShaderInfo& si, const std::set<std::string>* vsOuts = nullptr, bool precise = false)
@@ -655,6 +666,7 @@ inline std::string compose(const ShaderInfo& si, const std::set<std::string>* vs
 	// for water and post effects); in mediump the depth comparison of the explosions cut them off along straight lines
 	bool fast = !si.isVs && ::rt::config.fastShaders && !precise;
 	std::string s = std::string("#version 300 es\nprecision ") + (fast ? "mediump" : "highp") + " float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp samplerCube;\nprecision highp sampler3D;\n";
+	if (si.isVs && invariantPos()) s += "invariant gl_Position;\n";
 	s += si.decls;
 	if (!si.isVs)
 	{
@@ -720,6 +732,7 @@ inline std::string composeVk(const ShaderInfo& si, const std::set<std::string>* 
 	bool fast = !si.isVs && ::rt::config.fastShaders && !precise;
 	const char* st = si.isVs ? "v" : "p";
 	std::string s = std::string("#version 450\nprecision ") + (fast ? "mediump" : "highp") + " float;\nprecision highp int;\n";
+	if (si.isVs && invariantPos()) s += "invariant gl_Position;\n";
 	s += "layout(push_constant, std430) uniform PushC { vec4 u_ui; vec2 u_hp; int u_bgra; uint u_vsb; vec4 u_at; uint u_psb; vec4 u_w0; vec4 u_w1; vec4 u_w2; };\n";
 	VkConstLayout cl = vkConstLayout(si);
 	if (cl.size)
@@ -776,8 +789,27 @@ inline std::string composeVk(const ShaderInfo& si, const std::set<std::string>* 
 		s += b;
 	}
 	else s += si.body;
-	if (si.isVs) s += "  gl_Position = vec4(oPos.x + u_hp.x * oPos.w, -(oPos.y - u_hp.y * oPos.w), oPos.z, oPos.w);\n  gl_PointSize = oPts.x;\n";
+	if (si.isVs) s += "  vec4 oClip = vec4(oPos.x + u_hp.x * oPos.w, -(oPos.y - u_hp.y * oPos.w), oPos.z, oPos.w);\n  gl_Position = oClip;\n  gl_PointSize = oPts.x;\n";
 	s += "}\n";
+	if (si.isVs && invariantPos())
+	{
+		// the position, the shader's registers and its numbered outputs (vs_3_0 writes the position to one) `precise`:
+		// computed as written. The compiler does not follow single-component writes back from the position by itself
+		// (a dot product is the driver's to expand: spelled out)
+		size_t at = s.find("void main() {");
+		for (size_t d = at; d != std::string::npos && (d = s.find("dot(", d)) != std::string::npos; d += 8)
+			if (!isalnum((unsigned char)s[d - 1]) && s[d - 1] != '_') s.insert(d, "d3d_"); else d -= 4;
+		if (at != std::string::npos)
+			s.insert(at, "float d3d_dot(vec3 a, vec3 b) { precise float r = a.x * b.x; r = a.y * b.y + r; r = a.z * b.z + r; return r; }\n"
+				"float d3d_dot(vec4 a, vec4 b) { precise float r = a.x * b.x; r = a.y * b.y + r; r = a.z * b.z + r; r = a.w * b.w + r; return r; }\n");
+		at = s.find("void main() {");
+		while (at != std::string::npos && (at = s.find("\n  vec4 ", at)) != std::string::npos)
+		{
+			at += 3;
+			char c0 = s[at + 5], c1 = s[at + 6];
+			if ((c0 == 'r' && isdigit((unsigned char)c1)) || (c0 == 'o' && (isdigit((unsigned char)c1) || s.compare(at + 5, 4, "oPos") == 0 || s.compare(at + 5, 5, "oClip") == 0))) { s.insert(at, "precise "); at += 8; }
+		}
+	}
 	return s;
 }
 }   // namespace shdr
