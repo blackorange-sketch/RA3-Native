@@ -874,7 +874,7 @@ struct Probe
 } gPb;
 Obj* texOwner(Obj* o);
 bool probing() { return gPb.frame && glr::frameNo() == gPb.frame; }
-void probeArm()
+void probeArmImpl()
 {
 	std::lock_guard<std::recursive_mutex> l(gMu);
 	if (!gOk || gPb.frame || access("/sdcard/ra3_probe", F_OK) != 0) return;
@@ -3509,6 +3509,7 @@ bool present(int sw, int sh)
 	return true;
 }
 // (a VkPipelineCache is synchronized inside the driver: this may run while another thread makes pipelines)
+void probeArm() { probeArmImpl(); }
 void savePipeCacheIfNew() { if (gPipeCache != VK_NULL_HANDLE && gNewPipes) savePipeCache(); }
 }   // namespace vkr
 }   // namespace d3d
