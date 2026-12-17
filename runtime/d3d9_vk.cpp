@@ -857,6 +857,156 @@ void endPass()
 	}
 	if (dumping()) dumpTarget(gPass.color, gPass.cLevel, gPass.cLayer, "pass");
 }
+// ---- pixel probe (/sdcard/ra3_probe, taken when the app comes back from the background): what every draw of one frame
+// does to a square in the middle of the screen. After each draw into a screen-sized target the square (colour and depth)
+// is copied; the log names the draws that changed it, /sdcard/ra3_dump/probe.bmp shows the square after each of them.
+constexpr uint32_t kPbSize = 64, kPbMax = 1500, kPbBytes = kPbSize * kPbSize * 12;
+struct ProbeRec { VTex* color; VkFormat cf, df; bool hasDepth; uint32_t level, merged; std::string what; };
+struct Probe
+{
+	uint32_t frame = 0;                  // the frame to look at (0: none)
+	bool pending = false, merged = false;
+	VTex *color = nullptr, *depth = nullptr; uint32_t w = 0, h = 0;
+	std::string what;
+	std::vector<ProbeRec> recs;
+	VkBuffer buf = VK_NULL_HANDLE; VmaAllocation mem = VK_NULL_HANDLE; uint8_t* map = nullptr;
+	uint64_t serial = 0;                 // the frame it was recorded in
+} gPb;
+bool probing() { return gPb.frame && glr::frameNo() == gPb.frame; }
+void probeArm()
+{
+	std::lock_guard<std::recursive_mutex> l(gMu);
+	if (!gOk || gPb.frame || access("/sdcard/ra3_probe", F_OK) != 0) return;
+	gPb.frame = glr::frameNo() + 45;
+	log("probe: frame %u will be looked at, the middle of the screen", gPb.frame);
+}
+// before anything else is recorded: the square as the last draw left it
+void probeCopy()
+{
+	if (!gPb.pending) return;
+	gPb.pending = false;
+	VTex *c = gPb.color, *d = gPb.depth;
+	if (gPb.recs.size() >= kPbMax) return;
+	if (!gPb.buf)
+	{
+		VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+		bi.size = (VkDeviceSize)kPbMax * kPbBytes; bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+		VmaAllocationCreateInfo ai{}; ai.usage = VMA_MEMORY_USAGE_AUTO; ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+		VmaAllocationInfo inf;
+		if (vmaCreateBuffer(gA, &bi, &ai, &gPb.buf, &gPb.mem, &inf) != VK_SUCCESS) { gPb.buf = VK_NULL_HANDLE; gPb.frame = 0; log("probe: no memory"); return; }
+		gPb.map = (uint8_t*)inf.pMappedData;
+	}
+	endPass();
+	gPb.serial = gSerial;
+	VkDeviceSize off = (VkDeviceSize)gPb.recs.size() * kPbBytes;
+	auto copy = [&](VTex* t, VkImageAspectFlags as, VkDeviceSize o) {
+		markRead(t);
+		VkImageLayout l = t->layout;
+		barrier(C, t->img, t->aspect, l, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+		VkBufferImageCopy r{};
+		r.bufferOffset = o;
+		r.imageSubresource = {as, 0, 0, 1};
+		r.imageOffset = {(int32_t)(gPb.w - kPbSize) / 2, (int32_t)(gPb.h - kPbSize) / 2, 0};
+		r.imageExtent = {kPbSize, kPbSize, 1};
+		vkCmdCopyImageToBuffer(C, t->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, gPb.buf, 1, &r);
+		barrier(C, t->img, t->aspect, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, l);
+	};
+	copy(c, VK_IMAGE_ASPECT_COLOR_BIT, off);
+	if (d) copy(d, VK_IMAGE_ASPECT_DEPTH_BIT, off + kPbSize * kPbSize * 8);
+	gPb.recs.push_back({c, c->fmt, d ? d->fmt : VK_FORMAT_UNDEFINED, d != nullptr, 0, gPb.merged ? gBat.count : 1u, std::move(gPb.what)});
+}
+// the GPU is done with that frame
+void probeFinish()
+{
+	vmaInvalidateAllocation(gA, gPb.mem, 0, VK_WHOLE_SIZE);
+	const uint32_t N = kPbSize * kPbSize;
+	std::map<VTex*, size_t> last;
+	std::vector<size_t> shown;
+	auto color = [&](size_t k, uint32_t i, float* o) {
+		const uint8_t* p = gPb.map + k * kPbBytes; VkFormat f = gPb.recs[k].cf;
+		o[0] = o[1] = o[2] = 0;
+		if (f == VK_FORMAT_R16G16B16A16_SFLOAT) { uint16_t v[4]; memcpy(v, p + 8 * i, 8); for (int j = 0; j < 3; j++) o[j] = hf(v[j]); }
+		else if (f == VK_FORMAT_R32_SFLOAT) { memcpy(o, p + 4 * i, 4); o[1] = o[2] = o[0]; }
+		else { const uint8_t* q = p + 4 * i; bool bgr = f == VK_FORMAT_B8G8R8A8_UNORM; o[0] = q[bgr ? 2 : 0] / 255.f; o[1] = q[1] / 255.f; o[2] = q[bgr ? 0 : 2] / 255.f; }
+	};
+	auto depth = [&](size_t k, uint32_t i) {
+		if (!gPb.recs[k].hasDepth) return 0.0;
+		uint32_t v; memcpy(&v, gPb.map + k * kPbBytes + N * 8 + 4 * i, 4);
+		if (gPb.recs[k].df == VK_FORMAT_D24_UNORM_S8_UINT) return (v & 0xffffff) / 16777215.0;
+		float f; memcpy(&f, &v, 4); return (double)f;
+	};
+	const uint32_t mid = N / 2 + kPbSize / 2;
+	for (size_t k = 0; k < gPb.recs.size(); k++)
+	{
+		ProbeRec& r = gPb.recs[k];
+		auto it = last.find(r.color);
+		uint32_t chg = N, dchg = N; size_t pk = k;
+		if (it != last.end())
+		{
+			pk = it->second; chg = dchg = 0;
+			uint32_t bpp = r.cf == VK_FORMAT_R16G16B16A16_SFLOAT ? 8 : 4;
+			const uint8_t *a = gPb.map + k * kPbBytes, *b = gPb.map + pk * kPbBytes;
+			for (uint32_t i = 0; i < N; i++) { if (memcmp(a + bpp * i, b + bpp * i, bpp)) chg++; if (r.hasDepth && depth(k, i) != depth(pk, i)) dchg++; }
+		}
+		last[r.color] = k;
+		if (!chg && !dchg) continue;
+		shown.push_back(k);
+		float c0[3], c1[3]; color(pk, mid, c0); color(k, mid, c1);
+		log("probe %zu [%zu]: f%d changed %u px, depth %u px, objects %u | middle %.3f %.3f %.3f -> %.3f %.3f %.3f, depth %.8f -> %.8f | %s", shown.size() - 1, k, (int)r.cf, chg, dchg, r.merged,
+			c0[0], c0[1], c0[2], c1[0], c1[1], c1[2], depth(pk, mid), depth(k, mid), r.what.c_str());
+	}
+	log("probe: %zu draws looked at, %zu changed the square", gPb.recs.size(), shown.size());
+	if (!shown.empty())
+	{
+		mkdir("/sdcard/ra3_dump", 0777);
+		const uint32_t cols = 16, rows = ((uint32_t)shown.size() + cols - 1) / cols, ow = cols * (kPbSize + 2), oh = rows * (kPbSize + 2), rowB = (ow * 3 + 3) & ~3u;
+		std::vector<uint8_t> bmp(54 + (size_t)rowB * oh, 0);
+		auto w32 = [&](size_t o, uint32_t v) { memcpy(&bmp[o], &v, 4); };
+		bmp[0] = 'B'; bmp[1] = 'M'; w32(2, (uint32_t)bmp.size()); w32(10, 54); w32(14, 40); w32(18, ow); w32(22, oh); bmp[26] = 1; bmp[28] = 24; w32(34, rowB * oh);
+		for (size_t n = 0; n < shown.size(); n++)
+			for (uint32_t i = 0; i < N; i++)
+			{
+				float c[3]; color(shown[n], i, c);
+				uint32_t x = (uint32_t)(n % cols) * (kPbSize + 2) + i % kPbSize, y = (uint32_t)(n / cols) * (kPbSize + 2) + i / kPbSize;
+				uint8_t* o = &bmp[54 + (size_t)(oh - 1 - y) * rowB + x * 3];
+				for (int j = 0; j < 3; j++) o[2 - j] = (uint8_t)(255.f * std::sqrt(std::max(0.f, std::min(1.f, c[j]))));
+			}
+		writeWhole("/sdcard/ra3_dump/probe.bmp", bmp);
+		log("probe: /sdcard/ra3_dump/probe.bmp written");
+	}
+	vmaDestroyBuffer(gA, gPb.buf, gPb.mem);
+	gPb = Probe{};
+}
+// what a draw is, for the probe's log: the shaders' constants name the effect
+std::string probeDesc(const DrawCall& dc, ShaderObj* vs, ShaderObj* ps, uint32_t stride)
+{
+	char b[400];
+	const uint32_t* rs = dev.rs;
+	float bias, slope; memcpy(&bias, &rs[195], 4); memcpy(&slope, &rs[175], 4);
+	snprintf(b, sizeof b, "vs %016llx ps %016llx vb %p ib %p start %u base %d prims %u stride %u | z %u/%u zf %u cull %u blend %u %u/%u atest %u f%u ref %u cw %x stencil %u bias %g/%g |", (unsigned long long)vs->hash, (unsigned long long)ps->hash,
+		(void*)dev.streams[0].vb, (void*)dev.ib, dc.startIndex, dc.baseVertex, dc.primCount, stride, rs[7], rs[14], rs[23], rs[22], rs[27], rs[19], rs[20], rs[15], rs[25], rs[24] & 255, rs[168], rs[52], (double)bias, (double)slope);
+	std::string s = b;
+	for (int st = 0; st < 2; st++)
+		for (auto& c : (st ? ps : vs)->info.ctab)
+		{
+			if (c.regSet == 3)
+			{
+				Obj* o = c.regIndex < 16 ? dev.tex[c.regIndex] : nullptr; Obj* w = o ? texOwner(o) : nullptr;
+				snprintf(b, sizeof b, " %s=%p:%ux%u:f%u", c.name.c_str(), (void*)o, w ? w->w : 0, w ? w->h : 0, w ? w->fmt : 0); s += b;
+			}
+			else if (c.regSet == 2 && c.regIndex < 220)
+			{
+				const float* f = (st ? dev.psF : dev.vsF) + 4 * c.regIndex;
+				uint32_t n = std::min(c.regCount, c.name == "WorldBones" ? 16u : c.regCount > 4 ? 1u : c.regCount);
+				s += " " + c.name + "={";
+				for (uint32_t i = 0; i < n; i++) { snprintf(b, sizeof b, "%s%.4g %.4g %.4g %.4g", i ? ", " : "", f[4 * i], f[4 * i + 1], f[4 * i + 2], f[4 * i + 3]); s += b; }
+				s += "}";
+			}
+		}
+	for (size_t p = 0; (p = s.find('\n', p)) != std::string::npos;) s[p] = ' ';
+	if (s.size() > 2600) s.resize(2600);
+	return s;
+}
 // ---- store ops (PassStore): which pass results are never read
 std::vector<VTex*> gLwList;   // images whose last writing pass has not been read since
 // the first use of an image in a frame: a whole clear (or overwrite) continues its streak, anything else ends it
@@ -1530,6 +1680,7 @@ void beginFrame()
 		gDone = std::max(gDone, F->serial);
 	}
 	if (!F->dumps.empty()) writeDumps(*F);
+	if (gPb.buf && F->serial == gPb.serial) probeFinish();
 	if (F->timed)
 	{
 		uint64_t ts[2] = {0, 0};
@@ -2464,6 +2615,7 @@ void draw(const DrawCall& dc)
 		}
 		flushBatch();
 	}
+	if (gPb.pending) probeCopy();
 	DeclElem els[64];
 	uint32_t nEls = 0;
 	{
@@ -3031,6 +3183,12 @@ void draw(const DrawCall& dc)
 	}
 	gDraws++; gDrawsTotal++; gPassDraws++;
 	PHASE(6);
+	if (gPb.frame && probing() && !gUiNested && t.color && !t.cLevel && !t.cLayer && t.w >= backW / 2 && t.h >= backH / 2 && t.h >= kPbSize
+		&& (t.color->fmt == VK_FORMAT_R16G16B16A16_SFLOAT || t.color->fmt == VK_FORMAT_R32_SFLOAT || t.color->fmt == VK_FORMAT_R8G8B8A8_UNORM || t.color->fmt == VK_FORMAT_B8G8R8A8_UNORM))
+	{
+		gPb.pending = true; gPb.merged = batching; gPb.color = t.color; gPb.depth = t.depth && t.depth->w == t.color->w && t.depth->h == t.color->h ? t.depth : nullptr; gPb.w = t.w; gPb.h = t.h;
+		gPb.what = probeDesc(dc, vs, ps, dev.streams[0].stride);
+	}
 	if (dumping())
 	{
 		std::string de;

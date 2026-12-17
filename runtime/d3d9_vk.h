@@ -17,5 +17,6 @@ int recordTid();   // the thread recording the frame's commands (0: not started 
 uint32_t drawsThisFrame();
 // the pipeline cache to <app data>/vkpipelines.bin now, when it has new pipelines (the app goes to the background)
 void savePipeCacheIfNew();
+void probeArm();   // the app came back from the background: the pixel probe when /sdcard/ra3_probe exists
 }
 }

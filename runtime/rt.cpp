@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 
 #include "rt.h"
+#include "shadowsnap.h"
 
 extern const unsigned lifted_count;
 
@@ -529,6 +530,27 @@ namespace rt { bool verbose() { static bool v = access("/sdcard/ra3_verbose", F_
 bool ra3_gate(CPU* c, uint32_t fn)
 {
 	// RA3_GATES in the workflow
+	if (fn == gb::CamSetTransform)
+	{
+		// the shadow map's camera, about to get its transform: steady shadows (shadowsnap.h)
+		if (guest::load<uint32_t>(c->r[ESP]) != gb::ShadowCamRet) return false;
+		static const bool on = [] { bool off = access("/sdcard/ra3_noshadowsnap", F_OK) == 0; rt::log("shadows: camera on whole texels %s", off ? "off (ra3_noshadowsnap)" : "on"); return !off; }();
+		if (!on) return false;
+		static shadowsnap::State st;
+		uint32_t m = guest::load<uint32_t>(c->r[ESP] + 4), cam = c->r[ECX];
+		float a[12], v[4];
+		for (int i = 0; i < 12; i++) a[i] = guest::load<float>(m + 4 * i);
+		for (int i = 0; i < 4; i++) v[i] = guest::load<float>(cam + 0x200 + 4 * i);   // the view plane
+		float hw = (v[2] - v[0]) / 2, hh = (v[3] - v[1]) / 2, ow = st.hw, oh = st.hh;
+		if (!shadowsnap::snap(st, a, v)) return false;
+		for (int i = 0; i < 12; i++) guest::store<float>(m + 4 * i, a[i]);
+		for (int i = 0; i < 4; i++) guest::store<float>(cam + 0x200 + 4 * i, v[i]);
+		guest::store<float>(cam + 0x210, (v[2] - v[0]) / (v[3] - v[1]));
+		static uint32_t calls = 0, sizes = 0;
+		calls++;
+		if (ow != st.hw || oh != st.hh) if (sizes++ < 12) rt::log("shadows: map covers %.0f x %.0f (needed %.0f x %.0f), depth %.0f, call %u", st.hw * 2, st.hh * 2, hw * 2, hh * 2, guest::load<float>(cam + 0x218), calls);
+		return false;
+	}
 	if (fn == gb::ResModeCheck)
 	{
 		// the graphics options' check of a display mode for the resolution list (it accepts standard aspect ratios

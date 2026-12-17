@@ -2367,8 +2367,10 @@ static void presentImpl();
 void present()
 {
 	// going to the background: keep the pipelines made since the last save (a swiped-away game never saves again)
-	if (gVk && rt::background()) vkr::savePipeCacheIfNew();
+	const bool away = gVk && rt::background();
+	if (away) vkr::savePipeCacheIfNew();
 	rt::waitWhileBackground();   // app in the background: hold the game here (game logic, timers and audio stop)
+	if (away) vkr::probeArm();
 	uint64_t t0 = nowUs();
 	rt::fpsPinTick();
 	gfx::framePace();   // the frame is done now (before presentImpl: in Vulkan it submits the frame itself)

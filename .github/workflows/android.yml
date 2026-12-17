@@ -100,8 +100,9 @@ jobs:
           mkdir -p lifted
           # RA3_GATES=addr:pop[:eax]: calls the runtime may skip through ra3_gate: af99f0 = resolution list mode check
           # (wide screen modes accepted)
+          # 99d300 / 4d9620 = camera: set the transform (steady shadows; never skipped, the arguments change)
           # RA3_HOOKS: debug hooks (log arguments/result of these functions): 9ff320 = archive (BIG) stream open by path
-          RA3_GATES=af99f0:4:1 RA3_HOOKS=afa2a0 ./lift_pe game/ra3_1.12.game game/ra3.functions.txt --emit-dir lifted 96 | head -3
+          RA3_GATES=af99f0:4:1,99d300:4 RA3_HOOKS=afa2a0 ./lift_pe game/ra3_1.12.game game/ra3.functions.txt --emit-dir lifted 96 | head -3
           if [ -f game/ra3_1.13.game ]; then
             ./analyze game/ra3_1.13.game game/ra313 | head -30
             # imports the Steam build uses that 1.12 does not (each needs a runtime implementation)
@@ -112,7 +113,7 @@ jobs:
             echo "imports only in 1.13:"; awk '{print $2}' game/ra3.imports_used.txt | sort > /tmp/i12; awk '{print $2}' game/ra313.imports_used.txt | sort > /tmp/i13; comm -13 /tmp/i12 /tmp/i13
             # the Steam build: its own library (runtime/game_build.h has its addresses); a93130 = resolution list mode check
             mkdir -p lifted113
-            RA3_GATES=a93130:4:1 ./lift_pe game/ra3_1.13.game game/ra313.functions.txt --emit-dir lifted113 96 | head -3
+            RA3_GATES=a93130:4:1,4d9620:4 ./lift_pe game/ra3_1.13.game game/ra313.functions.txt --emit-dir lifted113 96 | head -3
             # addresses the runtime uses in 1.12, translated to the Steam build (only addresses are printed)
             pip install --quiet capstone==5.0.1 || pip install --quiet --break-system-packages capstone==5.0.1
             python3 tools/match_builds.py game/ra3_1.12.game game/ra3.functions.txt game/ra3_1.13.game game/ra313.functions.txt \

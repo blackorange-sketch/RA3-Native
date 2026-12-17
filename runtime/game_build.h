@@ -23,6 +23,7 @@ constexpr uint32_t LimiterRet = 0x652d13;       // return address of the frame l
 constexpr uint32_t ThreadWrap1 = 0x9c4930, ThreadWrap2 = 0x9c4ba0;
 constexpr uint32_t OptionsMgr = 0xce4c14, OptionsStore = 0xcf5204;
 constexpr uint32_t FnStrInit = 0x4ccc30, FnStrFree = 0x4cbee0, FnOptHas = 0x9440a0, FnOptGet = 0x6450c0, FnOptCount = 0x645150;
+constexpr uint32_t CamSetTransform = 0x4d9620, ShadowCamRet = 0x92f190;   // camera: set the transform; its return address in the shadow camera's fit
 constexpr bool kLodDiag = false;                // the LOD diagnostics read more globals that were not translated
 #else
 constexpr const char* kExe = "ra3_1.12.game";
@@ -39,6 +40,7 @@ constexpr uint32_t LimiterRet = 0x629863;
 constexpr uint32_t ThreadWrap1 = 0xa2b5e0, ThreadWrap2 = 0xa2b850;
 constexpr uint32_t OptionsMgr = 0xcdb754, OptionsStore = 0xcebd54;
 constexpr uint32_t FnStrInit = 0x4cc910, FnStrFree = 0x4cbbc0, FnOptHas = 0x91b040, FnOptGet = 0x61c040, FnOptCount = 0x61c0d0;
+constexpr uint32_t CamSetTransform = 0x99d300, ShadowCamRet = 0x906420;
 constexpr bool kLodDiag = true;
 #endif
 constexpr uint32_t GlobalDataGamma = 0x54;      // in it: the Brightness option as a display gamma (float), both builds
