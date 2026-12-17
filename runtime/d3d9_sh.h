@@ -385,16 +385,16 @@ struct Translator
 			case 3: if (!parseDst(q, d) || !S(a) || !S(b)) return false; assign(d, a + " - " + b); break;
 			case 4: if (!parseDst(q, d) || !S(a) || !S(b) || !S(c)) return false; assign(d, a + " * " + b + " + " + c); break;
 			case 5: if (!parseDst(q, d) || !S(a) || !S(b)) return false; assign(d, a + " * " + b); break;
-			case 6: if (!parseDst(q, d) || !S(a)) return false; assign(d, "vec4(1.0 / (" + a + ").x)"); break;
-			case 7: if (!parseDst(q, d) || !S(a)) return false; assign(d, "vec4(inversesqrt(abs((" + a + ").x)))"); break;
+			case 6: if (!parseDst(q, d) || !S(a)) return false; assign(d, "vec4(d3d_rcp((" + a + ").x))"); break;
+			case 7: if (!parseDst(q, d) || !S(a)) return false; assign(d, "vec4(d3d_rsq((" + a + ").x))"); break;
 			case 8: if (!parseDst(q, d) || !S(a) || !S(b)) return false; assign(d, "vec4(dot((" + a + ").xyz, (" + b + ").xyz))"); break;
 			case 9: if (!parseDst(q, d) || !S(a) || !S(b)) return false; assign(d, "vec4(dot(" + a + ", " + b + "))"); break;
 			case 10: if (!parseDst(q, d) || !S(a) || !S(b)) return false; assign(d, "min(" + a + ", " + b + ")"); break;
 			case 11: if (!parseDst(q, d) || !S(a) || !S(b)) return false; assign(d, "max(" + a + ", " + b + ")"); break;
 			case 12: if (!parseDst(q, d) || !S(a) || !S(b)) return false; assign(d, "vec4(lessThan(" + a + ", " + b + "))"); break;
 			case 13: if (!parseDst(q, d) || !S(a) || !S(b)) return false; assign(d, "vec4(greaterThanEqual(" + a + ", " + b + "))"); break;
-			case 14: case 78: if (!parseDst(q, d) || !S(a)) return false; assign(d, "vec4(exp2((" + a + ").x))"); break;
-			case 15: case 79: if (!parseDst(q, d) || !S(a)) return false; assign(d, "vec4(log2(abs((" + a + ").x)))"); break;
+			case 14: case 78: if (!parseDst(q, d) || !S(a)) return false; assign(d, "vec4(d3d_exp((" + a + ").x))"); break;
+			case 15: case 79: if (!parseDst(q, d) || !S(a)) return false; assign(d, "vec4(d3d_log((" + a + ").x))"); break;
 			case 16:   // lit
 				if (!parseDst(q, d) || !S(a)) return false;
 				assign(d, "d3d_lit(" + a + ")");
@@ -506,7 +506,13 @@ inline const char* kHelpers =
 	"  float z = (s.x > 0.0 && s.y > 0.0) ? pow(s.y, p) : 0.0;\n"
 	"  return vec4(1.0, x, z, 1.0);\n"
 	"}\n"
-	"float d3d_pow(float a, float b) { return pow(abs(a), b); }\n";
+	"float d3d_pow(float a, float b) { return pow(abs(a), b); }\n"
+	// Direct3D 9 hardware: 0 times anything is 0, so normalising a zero vector (dp3, rsq, mul) gives 0. Here rsq(0) is
+	// infinite and 0 * inf is NaN, which then spreads through the pixel: the results stay finite instead.
+	"float d3d_rcp(float a) { return clamp(1.0 / a, -3.402823e38, 3.402823e38); }\n"
+	"float d3d_rsq(float a) { return min(inversesqrt(abs(a)), 3.402823e38); }\n"
+	"float d3d_exp(float a) { return min(exp2(a), 3.402823e38); }\n"
+	"float d3d_log(float a) { return max(log2(abs(a)), -3.402823e38); }\n";
 
 // Translate. Fills si.decls (everything before main) and si.body (inside main) -- see compose().
 inline bool translate(const uint8_t* bytes, size_t n, ShaderInfo& si)
