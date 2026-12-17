@@ -302,7 +302,9 @@ public class LauncherActivity extends Activity {
         sliderRow(pg, "MOUSE SPEED", "How fast a captured mouse moves the cursor (without the capture the system sets it)", "mouse_speed", new int[]{25, 50, 75, 100, 125, 150, 175, 200, 250, 300, 400}, 100);
         toggleRow(pg, "BUTTON VIBRATION", "A short buzz when an on-screen button is pressed", "button_haptics", true);
         toggleRow(pg, "HIDE BUTTONS WITH MOUSE / GAMEPAD", "The on-screen buttons hide while a mouse or gamepad is used, and come back with the next touch", "hide_buttons", true);
-        sliderRow(pg, "CURSOR SPEED", "How fast the gamepad stick and the touchpad move the cursor", "cursor_speed", new int[]{50, 75, 100, 125, 150, 175, 200, 250, 300}, 100);
+        sliderRow(pg, "CURSOR SPEED", "How fast the gamepad stick and the touchpad move the cursor", "cursor_speed", new int[]{25, 50, 75, 100, 125, 150, 175, 200, 250, 300}, 100);
+        listRow(pg, "STICK RESPONSE", "How the gamepad stick moves the cursor. NORMAL: precise near the centre, builds up speed, fastest when held at the edge  •  SOFT: slower and gentler  •  SHARP: full speed at once",
+                "stick_response", new String[]{"SOFT", "NORMAL", "SHARP"}, new int[]{0, 1, 2}, 1);
         sliderRow(pg, "GAMEPAD MAP SCROLL", "How fast the gamepad stick scrolls the map", "pad_pan_speed", new int[]{50, 75, 100, 125, 150, 175, 200}, 100);
         LinearLayout padRow = optionRow(pg, "GAMEPAD", "Buttons and sticks of a connected gamepad: what each one does (a mouse and a keyboard work as on a PC)");
         TextView setUp = arrow("SET UP  ▶");
@@ -1181,6 +1183,7 @@ public class LauncherActivity extends Activity {
         cfg.append("pan_invert=").append(prefs.getBoolean("pan_invert", false) ? 1 : 0).append('\n');
         cfg.append("touch_mode=").append(prefs.getInt("touch_mode", 0)).append('\n');
         cfg.append("cursor_speed=").append(prefs.getInt("cursor_speed", 100)).append('\n');
+        cfg.append("stick_response=").append(prefs.getInt("stick_response", 1)).append('\n');
         cfg.append("mouse_speed=").append(prefs.getInt("mouse_speed", 100)).append('\n');
         cfg.append("pad_pan_speed=").append(prefs.getInt("pad_pan_speed", 100)).append('\n');
         for (int i = 0; i < GamepadEditor.KEYS.length; i++)

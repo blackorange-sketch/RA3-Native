@@ -1,4 +1,5 @@
 // Android touch / keys -> Win32 window messages for the guest message pump (PeekMessageA / DispatchMessageA).
+#include "stickcursor.h"
 #include "input.h"
 #include "hud.h"
 
@@ -264,6 +265,8 @@ int cursorSpeed = 100;             // launcher: cursor speed of the stick and th
 int mouseSpeed = 100;              // launcher: how fast a captured mouse moves the cursor, percent
 int padPanSpeed = 100;             // launcher: how fast the stick scrolls the map, percent
 int padStick[2] = {1, 2};
+int stickResponse = 1;             // launcher: how the stick moves the cursor: 0 soft, 1 normal, 2 sharp
+StickCursor stickCursor;
 bool hideButtons = true;           // launcher: the on-screen buttons hide while a mouse / gamepad is used, come back on a touch
 void usedDevice() { if (hideButtons) hud::setHidden(true); }          // launcher: left / right stick: 0 nothing, 1 map, 2 cursor, 3 camera turn + zoom
 void cursorHome() { if (cSX < 0) { cSX = vx + vw / 2.f; cSY = vy + vh / 2.f; } }
@@ -419,6 +422,7 @@ void padTick(int64_t now)
 	if (!padSeen) { edgeScroll(now); return; }
 	if (radialOpen)
 	{
+		stickCursor.reset();
 		// the more deflected stick points at a slot (8 sectors, the first one up); back to the centre keeps the choice
 		float x = axRX, y = axRY;
 		if (axLX * axLX + axLY * axLY > x * x + y * y) { x = axLX; y = axLY; }
@@ -447,12 +451,12 @@ void padTick(int64_t now)
 		}
 	}
 	for (int b = 0; b < PB_N; b++) if (padHeld[b]) { if (active[b].kind == BK_ROTL) rotX -= 1.f; else if (active[b].kind == BK_ROTR) rotX += 1.f; }
-	// the cursor: speed grows with the square of the deflection (fine aiming near the centre)
+	stickCursor.step(cvX, cvY, dt, stickResponse);
 	if (cvX != 0 || cvY != 0)
 	{
 		cursorHome();
-		float m = sqrtf(cvX * cvX + cvY * cvY), sp = scrH * 1.25f * cursorSpeed / 100.f * m;
-		cSX += cvX * sp * dt; cSY += cvY * sp * dt;
+		float sp = scrH * cursorSpeed / 100.f * dt;
+		cSX += stickCursor.vx * sp; cSY += stickCursor.vy * sp;
 		clampCursor();
 		cursorShown = true;
 		if (!padPan && !padRot) { mapTo(cSX, cSY); push(WM_MOUSEMOVE, mouseFlags(), xy(), 0); }
@@ -490,7 +494,9 @@ void padTick(int64_t now)
 			}
 			if (padPan)
 			{
-				float m = sqrtf(panX * panX + panY * panY), r = std::min(bw, bh) * 0.3f * padPanSpeed / 100.f * std::min(1.f, m);
+				// (flatter near the centre too, the same speed at the edge; sharp: in proportion)
+				float m = sqrtf(panX * panX + panY * panY), c = std::min(1.f, m);
+				float r = std::min(bw, bh) * 0.3f * padPanSpeed / 100.f * (stickResponse == 2 ? c : c * sqrtf(c));
 				float ox = panX / std::max(m, 1e-3f) * r, oy = panY / std::max(m, 1e-3f) * r;
 				curX = std::max(0, std::min(bw - 1, bw / 2 + (int)lroundf(ox))); curY = std::max(0, std::min(bh - 1, bh / 2 + (int)lroundf(oy)));
 				push(WM_MOUSEMOVE, mouseFlags(), xy(), 0);
@@ -814,6 +820,7 @@ bool setOption(const std::string& k, const std::string& v)
 	if (k == "touch_mode") touchMode = v == "1" ? 1 : 0;
 	else if (k == "cursor_speed") { int pc = atoi(v.c_str()); if (pc >= 25 && pc <= 400) cursorSpeed = pc; }
 	else if (k == "mouse_speed") { int pc = atoi(v.c_str()); if (pc >= 25 && pc <= 400) mouseSpeed = pc; }
+	else if (k == "stick_response") { if (v == "0" || v == "1" || v == "2") stickResponse = v[0] - '0'; }
 	else if (k == "pad_pan_speed") { int pc = atoi(v.c_str()); if (pc >= 25 && pc <= 400) padPanSpeed = pc; }
 	else if (k == "pad_ls") { int r = stick(v); if (r >= 0) padStick[0] = r; }
 	else if (k == "pad_rs") { int r = stick(v); if (r >= 0) padStick[1] = r; }
