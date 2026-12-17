@@ -83,7 +83,7 @@ struct Stats
 	uint32_t storesDropped = 0, storesPredicted = 0, storeMisses = 0, batched = 0, batches = 0, swaps = 0, swapResolves = 0, swapFree = 0, backSkips = 0, gpuFrames = 0, frames = 0, draws = 0, passes = 0, clearPasses = 0, barriers = 0, uploads = 0, renames = 0, descSets = 0, texUploads = 0, newPipes = 0, convRebuilds = 0;
 } gSt;
 uint64_t nowNs() { return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
-struct CpuTimer { uint64_t t0 = nowNs(); ~CpuTimer() { gSt.cpuNs += nowNs() - t0; } };
+struct CpuTimer { uint32_t k = 1; uint64_t t0 = k ? nowNs() : 0; ~CpuTimer() { if (k) gSt.cpuNs += (nowNs() - t0) * k; } };   // k: one of k calls is timed, 0: not this one
 
 struct Push { float ui[4]; float hp[2]; int32_t bgra; uint32_t vsb; float at[4]; uint32_t psb; uint32_t pad[3]; float w[12]; };
 static_assert(sizeof(Push) == shdr::kVkPushSize, "push constant layout");
@@ -162,10 +162,6 @@ struct Frame
 	VkSemaphore acq = VK_NULL_HANDLE;
 	std::vector<VkDescriptorPool> texPools;
 	size_t texPool = 0;
-	// texture sets written this frame, by their textures and samplers: draws that come back to the same textures
-	// (another object of the same kind after something else) bind the set again instead of writing a new one
-	struct TexSetEntry { VkDescriptorSet set; uint32_t mask; VkImageView views[16]; VkSampler samps[16]; };
-	std::unordered_map<uint64_t, TexSetEntry> texSets;
 	std::vector<Chunk> chunks;
 	size_t chunk = 0;
 	std::vector<std::function<void()>> trash;
@@ -173,6 +169,29 @@ struct Frame
 };
 const int kFrames = 2;
 Frame gF[kFrames];
+// Texture sets by their textures and samplers, kept across frames: the same few hundred combinations come back every
+// frame, and writing ~150 sets for each took the driver a millisecond. A set never changes while it is here; when one
+// of its views is destroyed (the GPU is done with every frame that drew with it) the set is free for another.
+struct TexSetEntry { VkDescriptorSet set; uint32_t mask; VkImageView views[16]; VkSampler samps[16]; };
+std::unordered_map<uint64_t, TexSetEntry> gTexSets;
+std::unordered_map<VkImageView, std::vector<uint64_t>> gViewSets;   // view -> keys of the sets with it
+std::vector<VkDescriptorSet> gFreeSets;
+void dropViewSets(VkImageView v)
+{
+	auto it = gViewSets.find(v);
+	if (it == gViewSets.end()) return;
+	for (uint64_t k : it->second)
+	{
+		auto e = gTexSets.find(k);
+		if (e == gTexSets.end()) continue;
+		bool has = false;
+		for (int i = 0; i < 16; i++) if ((e->second.mask >> i & 1) && e->second.views[i] == v) has = true;
+		if (!has) continue;   // (the key's set was freed with another view, and the key used again)
+		gFreeSets.push_back(e->second.set);
+		gTexSets.erase(e);
+	}
+	gViewSets.erase(it);
+}
 int gFi = 0;
 Frame* F = nullptr;
 VkCommandBuffer C = VK_NULL_HANDLE;
@@ -559,7 +578,7 @@ void destroyTex(VTex* t)
 	if (t->up) { destroyTex(t->up); t->up = nullptr; }
 	VkImageView s = t->sampled; auto att = t->att; VkImage img = t->img; VmaAllocation m = t->mem;
 	later([s, att, img, m] {
-		if (s) vkDestroyImageView(D, s, nullptr);
+		if (s) { dropViewSets(s); vkDestroyImageView(D, s, nullptr); }
 		for (auto& kv : att) vkDestroyImageView(D, kv.second, nullptr);
 		if (img) vmaDestroyImage(gA, img, m);
 	});
@@ -754,6 +773,7 @@ struct Batch
 	uint32_t rs[256], samp[16][16];
 	float vsF[256 * 4], psF[224 * 4];
 	int32_t vsI[16 * 4], psI[16 * 4], vsB[16], psB[16];
+	uint32_t stGen = 0, ibGen = 0, psGen = 0, psN = 0;   // DevState's generations these copies equal (psF: the first psN registers)
 } gBat;
 bool batchOn()
 {
@@ -779,11 +799,21 @@ void batchOpen(const DrawCall& dc, int wreg)
 	b.open = true; b.wreg = wreg; b.count = 1;
 	b.nvs = std::min(256, dev.vs->info.numC); b.nps = dev.ps->info.relC ? 224 : std::min(224, dev.ps->info.numC);
 	batchSig(dc, b.sig);
-	memcpy(b.rs, dev.rs, sizeof b.rs); memcpy(b.samp, dev.samp, sizeof b.samp);
-	memcpy(b.vsF, dev.vsF, 16ull * b.nvs); memcpy(b.psF, dev.psF, 16ull * b.nps);
-	memcpy(b.vsI, dev.vsI, sizeof b.vsI); memcpy(b.psI, dev.psI, sizeof b.psI); memcpy(b.vsB, dev.vsB, sizeof b.vsB); memcpy(b.psB, dev.psB, sizeof b.psB);
+	if (b.stGen != dev.stGen) { memcpy(b.rs, dev.rs, sizeof b.rs); memcpy(b.samp, dev.samp, sizeof b.samp); b.stGen = dev.stGen; }
+	memcpy(b.vsF, dev.vsF, 16ull * b.nvs);
+	if (b.psGen != dev.psGen || b.psN < b.nps) { memcpy(b.psF, dev.psF, 16ull * b.nps); b.psGen = dev.psGen; b.psN = b.nps; }
+	if (b.ibGen != dev.ibGen) { memcpy(b.vsI, dev.vsI, sizeof b.vsI); memcpy(b.psI, dev.psI, sizeof b.psI); memcpy(b.vsB, dev.vsB, sizeof b.vsB); memcpy(b.psB, dev.psB, sizeof b.psB); b.ibGen = dev.ibGen; }
 	memcpy(b.rows, dev.vsF + 4 * wreg, 48);
 	gSt.batches++;
+}
+// one check in 64 compares the bytes although the generation says "unchanged": a writer that forgot to bump it
+bool genHolds(bool sameGen, const void* a, const void* b, size_t n, const char* what)
+{
+	static uint32_t ctr = 0;
+	if (!sameGen || (++ctr & 63) || !memcmp(a, b, n)) return sameGen;
+	static int nl = 0;
+	if (nl++ < 10) log("vulkan: STALE %s: changed without a new generation", what);
+	return false;
 }
 bool batchAppend(const DrawCall& dc)
 {
@@ -792,12 +822,15 @@ bool batchAppend(const DrawCall& dc)
 	BatchSig g;
 	batchSig(dc, g);
 	int w = b.wreg;
-	bool same = !memcmp(&g, &b.sig, sizeof g) && !memcmp(b.rs, dev.rs, sizeof b.rs) && !memcmp(b.samp, dev.samp, sizeof b.samp) &&
+	bool same = !memcmp(&g, &b.sig, sizeof g) && (genHolds(b.stGen == dev.stGen, b.rs, dev.rs, sizeof b.rs, "render states") || (!memcmp(b.rs, dev.rs, sizeof b.rs) && !memcmp(b.samp, dev.samp, sizeof b.samp))) &&
 		!memcmp(b.vsF, dev.vsF, 16ull * std::min<uint32_t>(w, b.nvs)) &&
 		(w + 3 >= (int)b.nvs || !memcmp(b.vsF + 4 * (w + 3), dev.vsF + 4 * (w + 3), 16ull * (b.nvs - w - 3))) &&
-		!memcmp(b.psF, dev.psF, 16ull * b.nps) &&
-		!memcmp(b.vsI, dev.vsI, sizeof b.vsI) && !memcmp(b.psI, dev.psI, sizeof b.psI) && !memcmp(b.vsB, dev.vsB, sizeof b.vsB) && !memcmp(b.psB, dev.psB, sizeof b.psB);
+		(genHolds(b.psGen == dev.psGen, b.psF, dev.psF, 16ull * b.nps, "pixel constants") || !memcmp(b.psF, dev.psF, 16ull * b.nps)) &&
+		(genHolds(b.ibGen == dev.ibGen, b.vsI, dev.vsI, sizeof b.vsI, "int constants") || (!memcmp(b.vsI, dev.vsI, sizeof b.vsI) && !memcmp(b.psI, dev.psI, sizeof b.psI) && !memcmp(b.vsB, dev.vsB, sizeof b.vsB) && !memcmp(b.psB, dev.psB, sizeof b.psB)));
 	if (!same) return false;
+	// the copies equal the state as it is now (psF: as far as compared)
+	b.stGen = dev.stGen; b.ibGen = dev.ibGen;
+	if (b.psGen != dev.psGen) { b.psGen = dev.psGen; b.psN = b.nps; }
 	memcpy(b.rows + 12 * b.count, dev.vsF + 4 * w, 48);
 	b.count++;
 	gSt.batched++;
@@ -1162,6 +1195,17 @@ VkSampler sampler(const uint32_t* s, bool hasMips, bool noFilter)
 	return sm;
 }
 
+// the sampler of a texture stage, looked up again only after a state change
+VkSampler samplerOf(int i, bool hasMips, bool noFilter)
+{
+	static struct { uint32_t gen = 0; VkSampler s[4] = {}; } c[16];
+	auto& e = c[i];
+	if (e.gen != dev.stGen) { e.gen = dev.stGen; for (auto& x : e.s) x = VK_NULL_HANDLE; }
+	VkSampler& r = e.s[(hasMips ? 1 : 0) | (noFilter ? 2 : 0)];
+	if (!r) r = sampler(dev.samp[i], hasMips, noFilter);
+	return r;
+}
+
 // ---- shaders and pipelines
 uint64_t fnv(const void* d, size_t n, uint64_t h = 1469598103934665603ull)
 {
@@ -1442,7 +1486,7 @@ struct CmdState
 CmdState S;
 
 // constants: the last block written per stage, reused when the next draw's is the same
-struct ConstCache { std::vector<uint8_t> data; VkDeviceSize off = 0; size_t chunk = ~(size_t)0; };
+struct ConstCache { std::vector<uint8_t> data; VkDeviceSize off = 0; size_t chunk = ~(size_t)0; uint32_t na = ~0u, psGen = 0, ibGen = 0; };   // (gens: pixel stage, see DevState)
 ConstCache gCC[2];
 // two parts (the int registers, then the float registers at `split`) compared and copied in place, without first
 // assembling the block
@@ -1450,7 +1494,8 @@ bool writeConsts2(int stage, const uint8_t* a, uint32_t na, const uint8_t* b, ui
 {
 	ConstCache& c = gCC[stage];
 	uint32_t size = na + nb;
-	if (c.chunk < F->chunks.size() && c.data.size() == size && (!na || !memcmp(c.data.data(), a, na)) && !memcmp(c.data.data() + na, b, nb)) { off = c.off; chunk = c.chunk; return true; }
+	if (c.chunk < F->chunks.size() && c.data.size() == size && ((stage && c.na == na && c.psGen == dev.psGen && (!na || c.ibGen == dev.ibGen))
+		|| ((!na || !memcmp(c.data.data(), a, na)) && !memcmp(c.data.data() + na, b, nb)))) { off = c.off; chunk = c.chunk; c.na = na; c.psGen = dev.psGen; c.ibGen = dev.ibGen; return true; }
 	RingPos rp;
 	if (!ringAlloc(std::max<uint32_t>(size, 16), gUboAlign, rp, shdr::kVkConstRange)) return false;
 	if (na) memcpy(rp.ptr, a, na);
@@ -1458,7 +1503,7 @@ bool writeConsts2(int stage, const uint8_t* a, uint32_t na, const uint8_t* b, ui
 	c.data.resize(size);
 	if (na) memcpy(c.data.data(), a, na);
 	memcpy(c.data.data() + na, b, nb);
-	c.off = rp.off; c.chunk = rp.chunk;
+	c.off = rp.off; c.chunk = rp.chunk; c.na = na; c.psGen = dev.psGen; c.ibGen = dev.ibGen;
 	off = rp.off; chunk = rp.chunk;
 	return true;
 }
@@ -1469,7 +1514,7 @@ bool writeConsts(int stage, const uint8_t* data, uint32_t size, VkDeviceSize& of
 	RingPos rp;
 	if (!ringAlloc(std::max<uint32_t>(size, 16), gUboAlign, rp, shdr::kVkConstRange)) return false;
 	memcpy(rp.ptr, data, size);
-	c.data.assign(data, data + size); c.off = rp.off; c.chunk = rp.chunk;
+	c.data.assign(data, data + size); c.off = rp.off; c.chunk = rp.chunk; c.na = ~0u;
 	off = rp.off; chunk = rp.chunk;
 	return true;
 }
@@ -1522,7 +1567,6 @@ void beginFrame()
 	vkResetCommandPool(D, F->upPool, 0);
 	for (auto p : F->texPools) vkResetDescriptorPool(D, p, 0);
 	F->texPool = 0;
-	F->texSets.clear();
 	F->stores.clear();   // (the recording thread has replayed this slot's last frame)
 	for (auto& c : F->chunks) c.pos = 0;
 	F->chunk = 0;
@@ -1566,6 +1610,27 @@ VkDescriptorSet allocTexSet()
 	}
 }
 
+// a set for gTexSets: a freed one, or a new one from pools that are never reset
+VkDescriptorSet allocKeptSet()
+{
+	if (!gFreeSets.empty()) { VkDescriptorSet s = gFreeSets.back(); gFreeSets.pop_back(); return s; }
+	static VkDescriptorPool pool = VK_NULL_HANDLE;
+	for (int tries = 0; tries < 2; tries++)
+	{
+		if (pool)
+		{
+			VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+			ai.descriptorPool = pool; ai.descriptorSetCount = 1; ai.pSetLayouts = &gTexLayout;
+			VkDescriptorSet s;
+			if (vkAllocateDescriptorSets(D, &ai, &s) == VK_SUCCESS) return s;
+		}
+		VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16 * 512};
+		VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+		pci.maxSets = 512; pci.poolSizeCount = 1; pci.pPoolSizes = &ps;
+		if (!vkOk(vkCreateDescriptorPool(D, &pci, nullptr, &pool), "texture set pool")) { pool = VK_NULL_HANDLE; return VK_NULL_HANDLE; }   // (a full pool stays: its sets are in use)
+	}
+	return VK_NULL_HANDLE;
+}
 
 // ---- copies drawn as a full-screen triangle: on Adreno vkCmdBlitImage of a 2306x1080 float picture took ~1 ms
 // (OpenGL's blit a fraction of that); a draw renders it in the GPU's tile memory like any pass
@@ -2376,9 +2441,9 @@ void clear(uint32_t count, uint32_t rects, uint32_t flags, uint32_t color, float
 void draw(const DrawCall& dc)
 {
 	std::lock_guard<std::recursive_mutex> l(gMu);
-	CpuTimer ct;
 	static uint32_t sampleCtr = 0;
-	const bool smp = (++sampleCtr & 7) == 0;
+	const bool smp = (++sampleCtr & 7) == 0;   // (the clock itself was 3% of this thread when every draw was timed)
+	CpuTimer ct{smp ? 8u : 0u};
 	uint64_t phT = smp ? nowNs() : 0;
 #define PHASE(k) do { if (smp) { uint64_t pn_ = nowNs(); gSt.phaseNs[k] += (pn_ - phT) * 8; phT = pn_; } } while (0)
 	if (!gOk) SKIP();
@@ -2464,7 +2529,7 @@ void draw(const DrawCall& dc)
 		toLayout(tx, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 		tx->useSerial = gSerial;
 		views[i] = tx->sampled;
-		samps[i] = sampler(dev.samp[i], tx->levels > 1, tx->noFilter);
+		samps[i] = samplerOf(i, tx->levels > 1, tx->noFilter);
 		mask |= 1u << i;
 	}
 	{
@@ -2743,7 +2808,9 @@ void draw(const DrawCall& dc)
 		uint32_t vw = dev.vp[2] ? (uint32_t)lroundf(dev.vp[2] * t.s) : t.w, vh = dev.vp[3] ? (uint32_t)lroundf(dev.vp[3] * t.s) : t.h;
 		p.hp[0] = vw ? 1.f / vw : 0.f; p.hp[1] = vh ? 1.f / vh : 0.f;
 		p.bgra = 0;
-		for (int i = 0; i < 16; i++) { if (dev.vsB[i]) p.vsb |= 1u << i; if (dev.psB[i]) p.psb |= 1u << i; }
+		static uint32_t bGen = 0, vsb = 0, psb = 0;
+		if (bGen != dev.ibGen) { bGen = dev.ibGen; vsb = psb = 0; for (int i = 0; i < 16; i++) { if (dev.vsB[i]) vsb |= 1u << i; if (dev.psB[i]) psb |= 1u << i; } }
+		p.vsb = vsb; p.psb = psb;
 		p.at[0] = rs[15] ? (float)rs[25] : 0.f; p.at[1] = (rs[24] & 255) / 255.f;
 		if (wreg >= 0 && !batching) memcpy(p.w, dev.vsF + 4 * wreg, 48);
 		if (!S.pushValid || memcmp(&p, &S.push, sizeof p)) { vkCmdPushConstants(C, gLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p, &p); S.push = p; S.pushValid = true; }
@@ -2759,8 +2826,8 @@ void draw(const DrawCall& dc)
 		{
 			tkey = mask;
 			for (int i = 0; i < 16; i++) if (mask >> i & 1) { tkey = (tkey ^ (uint64_t)views[i]) * 0x9e3779b97f4a7c15ull; tkey = (tkey ^ (uint64_t)samps[i]) * 0xc2b2ae3d27d4eb4full; }
-			auto it = F->texSets.find(tkey);
-			if (it != F->texSets.end() && it->second.mask == mask)
+			auto it = gTexSets.find(tkey);
+			if (it != gTexSets.end() && it->second.mask == mask)
 			{
 				bool eq = true;
 				for (int i = 0; i < 16 && eq; i++) if (mask >> i & 1) eq = it->second.views[i] == views[i] && it->second.samps[i] == samps[i];
@@ -2776,7 +2843,11 @@ void draw(const DrawCall& dc)
 		}
 		if (!same)
 		{
-			VkDescriptorSet set = allocTexSet();
+			// kept for the next frames; a set of this frame only when another combination has the key (or no memory)
+			static const bool noKeep = access("/sdcard/ra3_nokeepsets", F_OK) == 0;
+			VkDescriptorSet set = noKeep || gTexSets.count(tkey) ? VK_NULL_HANDLE : allocKeptSet();
+			const bool keep = set != VK_NULL_HANDLE;
+			if (!set) set = allocTexSet();
 			if (!set) SKIP();
 			VkDescriptorImageInfo ii[16]; VkWriteDescriptorSet w[16]; uint32_t nw = 0;
 			for (int i = 0; i < 16; i++)
@@ -2792,9 +2863,24 @@ void draw(const DrawCall& dc)
 			vkCmdBindDescriptorSets(C, VK_PIPELINE_BIND_POINT_GRAPHICS, gLayout, 1, 1, &set, 0, nullptr);
 			S.texSet = set; S.texMask = mask;
 			memcpy(S.texViews, views, sizeof views); memcpy(S.texSamp, samps, sizeof samps);
-			Frame::TexSetEntry e{set, mask, {}, {}};
-			memcpy(e.views, views, sizeof views); memcpy(e.samps, samps, sizeof samps);
-			F->texSets[tkey] = e;
+			if (keep)
+			{
+				TexSetEntry e{set, mask, {}, {}};
+				for (int i = 0; i < 16; i++)
+					if (mask >> i & 1)
+					{
+						e.views[i] = views[i]; e.samps[i] = samps[i];
+						auto& ks = gViewSets[views[i]];
+						if (ks.empty() || ks.back() != tkey) ks.push_back(tkey);
+						if (ks.size() > 4096)   // a long-lived texture (the shadow map): forget the keys of freed sets
+						{
+							std::sort(ks.begin(), ks.end());
+							ks.erase(std::unique(ks.begin(), ks.end()), ks.end());
+							ks.erase(std::remove_if(ks.begin(), ks.end(), [&](uint64_t k) { return k != tkey && !gTexSets.count(k); }), ks.end());
+						}
+					}
+				gTexSets[tkey] = e;
+			}
 		}
 	}
 

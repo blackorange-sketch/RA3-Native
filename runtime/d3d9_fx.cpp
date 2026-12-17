@@ -805,17 +805,24 @@ static void packConst(const FxInfo& fx, const CtabConst& c, ShaderObj* sh, bool 
 		}
 		if (same && !noSkip && !fxSafe()) return;
 		fxrt::packToRegs(p.ty, p.val.data(), p.val.size(), 2, c.regIndex, (uint32_t*)fregs, end);
+		if (!isVs) dev.psGen++;
 		for (uint32_t r = c.regIndex; r < end; r++) tags[r] = {&p, p.ver, c.regIndex};
 	}
 	else if (c.regSet == 1)
 	{
 		if (c.regIndex >= 16) return;
+		int32_t was[64];
+		memcpy(was, iregs, sizeof was);
 		fxrt::packToRegs(p.ty, p.val.data(), p.val.size(), 1, c.regIndex, (uint32_t*)iregs, std::min(16u, c.regIndex + n));
+		if (memcmp(was, iregs, sizeof was)) dev.ibGen++;
 	}
 	else if (c.regSet == 0)
 	{
 		if (c.regIndex >= 16) return;
+		int32_t was[16];
+		memcpy(was, bregs, sizeof was);
 		fxrt::packToRegs(p.ty, p.val.data(), p.val.size(), 0, c.regIndex, (uint32_t*)bregs, std::min(16u, c.regIndex + n));
+		if (memcmp(was, bregs, sizeof was)) dev.ibGen++;
 	}
 	(void)sh;
 }
@@ -955,7 +962,7 @@ static void applyShaderState(FxInfo& fx, const FxPass& ps, uint32_t tech, uint32
 	switch (info.cls)
 	{
 	case fxrt::SC_RS:
-		if (info.id < 256) dev.rs[info.id] = value;
+		if (info.id < 256) dev.setRs(info.id, value);
 		break;
 	default: break;
 	}
@@ -1022,7 +1029,7 @@ void fxApplyPass(Obj* o)
 					if (tp.texObj) dev.tex[c.regIndex] = texOf(tp);
 				}
 				else if (sp.texObj) dev.tex[c.regIndex] = texOf(sp);
-				for (auto& s : sp.smp) if (s.op < 16) dev.samp[c.regIndex][s.op] = s.v;
+				for (auto& s : sp.smp) if (s.op < 16) dev.setSamp(c.regIndex, s.op, s.v);
 			}
 			else packConst(*fx, c, sh, stage == 0, pk);
 		}
@@ -1084,7 +1091,8 @@ void fxApplyPass(Obj* o)
 			{
 				RegTag* tags = stage == 0 ? gTagV : gTagP;
 				for (auto& w : po.f) if (w.first < maxF * 4) { fregs[w.first] = (float)w.second; tags[w.first / 4] = {}; }
-				for (auto& w : po.b) if (w.first / 4 < 16) bregs[w.first / 4] = w.second != 0;
+				for (auto& w : po.b) if (w.first / 4 < 16 && bregs[w.first / 4] != (w.second != 0)) { bregs[w.first / 4] = w.second != 0; dev.ibGen++; }
+				if (stage && !po.f.empty()) dev.psGen++;
 			}
 			static int npl = 0;
 			if (npl < 6 && (!okp || verbose())) { npl++; log("fx: pre-shader %s: %zu float, %zu bool outputs", okp ? "ok" : "FAILED", po.f.size(), po.b.size()); }

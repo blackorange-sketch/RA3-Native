@@ -93,6 +93,11 @@ struct DevState
 	float vsF[256 * 4], psF[224 * 4];
 	int32_t vsI[16 * 4], psI[16 * 4];
 	int32_t vsB[16], psB[16];
+	// Generations, for cheap "unchanged?" checks by the renderer: whoever changes rs or samp bumps stGen, vsI, psI,
+	// vsB or psB ibGen, psF psGen. Equal: nothing changed. Different: something was written (perhaps the same value)
+	uint32_t stGen = 1, ibGen = 1, psGen = 1;
+	void setRs(uint32_t i, uint32_t v) { if (rs[i] != v) { rs[i] = v; stGen++; } }
+	void setSamp(uint32_t s, uint32_t t, uint32_t v) { if (samp[s][t] != v) { samp[s][t] = v; stGen++; } }
 	Obj* rt0 = nullptr;          // null: back buffer
 	Obj* ds = nullptr;
 	uint32_t vp[4] = {0, 0, 0, 0};

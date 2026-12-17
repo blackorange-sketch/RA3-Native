@@ -33,7 +33,7 @@ const char* shortLogPath() { return shortPath; }
 // launcher's settings, speed, pacing, the GPU clock, errors), a few KB to send instead of the whole log.
 static bool shortLine(const char* b)
 {
-	static const char* const keep[] = {"build ", "launcher:", "renderer:", "render resolution:", "pacing:", "perf:", "vulkan perf: GPU",
+	static const char* const keep[] = {"build ", "launcher:", "renderer:", "render resolution:", "pacing:", "perf:", "vulkan perf: GPU", "vulkan perf: draw CPU", "vulkan: STALE",
 		"gpu clock:", "gpu clock cap:", "fps60", "brightness:", "wide:", "FATAL", "watchdog:", "app in the", "d3d9: Present #1", "vulkan: Adreno",
 		"vulkan: swapchain", "vulkan: shaders", "vulkan: pipeline cache", "mem:", "threads:"};
 	for (const char* k : keep)

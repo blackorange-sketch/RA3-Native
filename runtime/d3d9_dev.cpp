@@ -31,12 +31,12 @@ DevState::DevState()
 static const char* const kRsName(uint32_t) { return ""; }
 static uint32_t stateIdx(uint32_t v) { return v & 255; }
 
-H("IDirect3DDevice9::SetRenderState") { dev.rs[stateIdx(ARG(1))] = ARG(2); SET(0); } END;
+H("IDirect3DDevice9::SetRenderState") { dev.setRs(stateIdx(ARG(1)), ARG(2)); SET(0); } END;
 H("IDirect3DDevice9::GetRenderState") { if (ARG(2)) guest::store<uint32_t>(ARG(2), dev.rs[stateIdx(ARG(1))]); SET(0); } END;
 H("IDirect3DDevice9::SetSamplerState")
 {
 	uint32_t s = ARG(1), t = ARG(2);
-	if (s < 16 && t < 16) dev.samp[s][t] = ARG(3);
+	if (s < 16 && t < 16) dev.setSamp(s, t, ARG(3));
 	SET(0);
 } END;
 H("IDirect3DDevice9::GetSamplerState") { uint32_t s = ARG(1), t = ARG(2); if (ARG(3)) guest::store<uint32_t>(ARG(3), s < 16 && t < 16 ? dev.samp[s][t] : 0); SET(0); } END;
@@ -141,11 +141,11 @@ static void setConstF(float* regs, uint32_t maxReg, uint32_t start, uint32_t src
 }
 void fxRegsTouched(bool vs, uint32_t start, uint32_t count);
 H("IDirect3DDevice9::SetVertexShaderConstantF") { setConstF(dev.vsF, 256, ARG(1), ARG(2), ARG(3)); fxRegsTouched(true, ARG(1), ARG(3)); SET(0); } END;
-H("IDirect3DDevice9::SetPixelShaderConstantF") { setConstF(dev.psF, 224, ARG(1), ARG(2), ARG(3)); fxRegsTouched(false, ARG(1), ARG(3)); SET(0); } END;
-H("IDirect3DDevice9::SetVertexShaderConstantI") { for (uint32_t i = 0; i < ARG(3) && ARG(1) + i < 16; i++) for (int k = 0; k < 4; k++) dev.vsI[(ARG(1) + i) * 4 + k] = guest::load<int32_t>(ARG(2) + 16 * i + 4 * k); SET(0); } END;
-H("IDirect3DDevice9::SetPixelShaderConstantI") { for (uint32_t i = 0; i < ARG(3) && ARG(1) + i < 16; i++) for (int k = 0; k < 4; k++) dev.psI[(ARG(1) + i) * 4 + k] = guest::load<int32_t>(ARG(2) + 16 * i + 4 * k); SET(0); } END;
-H("IDirect3DDevice9::SetVertexShaderConstantB") { for (uint32_t i = 0; i < ARG(3) && ARG(1) + i < 16; i++) dev.vsB[ARG(1) + i] = guest::load<int32_t>(ARG(2) + 4 * i); SET(0); } END;
-H("IDirect3DDevice9::SetPixelShaderConstantB") { for (uint32_t i = 0; i < ARG(3) && ARG(1) + i < 16; i++) dev.psB[ARG(1) + i] = guest::load<int32_t>(ARG(2) + 4 * i); SET(0); } END;
+H("IDirect3DDevice9::SetPixelShaderConstantF") { dev.psGen++; setConstF(dev.psF, 224, ARG(1), ARG(2), ARG(3)); fxRegsTouched(false, ARG(1), ARG(3)); SET(0); } END;
+H("IDirect3DDevice9::SetVertexShaderConstantI") { dev.ibGen++; for (uint32_t i = 0; i < ARG(3) && ARG(1) + i < 16; i++) for (int k = 0; k < 4; k++) dev.vsI[(ARG(1) + i) * 4 + k] = guest::load<int32_t>(ARG(2) + 16 * i + 4 * k); SET(0); } END;
+H("IDirect3DDevice9::SetPixelShaderConstantI") { dev.ibGen++; for (uint32_t i = 0; i < ARG(3) && ARG(1) + i < 16; i++) for (int k = 0; k < 4; k++) dev.psI[(ARG(1) + i) * 4 + k] = guest::load<int32_t>(ARG(2) + 16 * i + 4 * k); SET(0); } END;
+H("IDirect3DDevice9::SetVertexShaderConstantB") { dev.ibGen++; for (uint32_t i = 0; i < ARG(3) && ARG(1) + i < 16; i++) dev.vsB[ARG(1) + i] = guest::load<int32_t>(ARG(2) + 4 * i); SET(0); } END;
+H("IDirect3DDevice9::SetPixelShaderConstantB") { dev.ibGen++; for (uint32_t i = 0; i < ARG(3) && ARG(1) + i < 16; i++) dev.psB[ARG(1) + i] = guest::load<int32_t>(ARG(2) + 4 * i); SET(0); } END;
 H("IDirect3DDevice9::GetVertexShaderConstantF") { for (uint32_t i = 0; i < ARG(3) && ARG(1) + i < 256; i++) for (int k = 0; k < 4; k++) guest::store<float>(ARG(2) + 16 * i + 4 * k, dev.vsF[(ARG(1) + i) * 4 + k]); SET(0); } END;
 H("IDirect3DDevice9::GetPixelShaderConstantF") { for (uint32_t i = 0; i < ARG(3) && ARG(1) + i < 224; i++) for (int k = 0; k < 4; k++) guest::store<float>(ARG(2) + 16 * i + 4 * k, dev.psF[(ARG(1) + i) * 4 + k]); SET(0); } END;
 
