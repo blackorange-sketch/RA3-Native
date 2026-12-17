@@ -196,6 +196,7 @@ ra3_1.13.game ──►            〃                                          
   - a stand-in `steam_api.dll` for the Steam build: Steam reports as running and signed in, its interfaces follow the Steamworks SDK 1.60 the game was built with
   - **Direct3D 9 → OpenGL ES 3** renderer: shader translation from D3D bytecode to GLSL, the D3DX effect framework (FX9) including preshaders, a dedicated render thread and a program binary cache
   - NEON versions of the MMX routines used by the VP6 video decoder
+  - the game's SSE code runs in NEON registers with one NEON instruction per packed SSE operation
   - Touch input mapped to the RTS mouse and keyboard controls
 - **`android/`** — the APK: launcher, native activity and the build scripts.
 

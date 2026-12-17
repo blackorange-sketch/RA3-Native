@@ -4,6 +4,9 @@
 #include <cstring>
 
 #include "cpu.h"
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 // ---- memory
 static inline float ldf32(uint32_t a) { return guest::load<float>(a); }
@@ -90,6 +93,44 @@ static inline uint32_t sse_cmp(int pred, float a, float b)
 	}
 	return r ? 0xffffffffu : 0;
 }
+
+// ---- packed SSE. The plain versions are the reference; on ARM64 each is one or two NEON instructions with the same
+// result (min / max keep SSE's rule: the second operand when either is NaN or they are equal)
+#define SSE_F4(name, expr) static inline X128 name(X128 a, X128 b) { X128 r; for (int k = 0; k < 4; k++) r.f[k] = expr; return r; }
+#define SSE_U4(name, expr) static inline X128 name(X128 a, X128 b) { X128 r; for (int k = 0; k < 4; k++) r.u[k] = expr; return r; }
+#if !defined(__aarch64__) || defined(RA3_SSE_PLAIN)
+SSE_F4(sse_addps, a.f[k] + b.f[k]) SSE_F4(sse_subps, a.f[k] - b.f[k]) SSE_F4(sse_mulps, a.f[k] * b.f[k]) SSE_F4(sse_divps, a.f[k] / b.f[k])
+SSE_F4(sse_minps, sse_min(a.f[k], b.f[k])) SSE_F4(sse_maxps, sse_max(a.f[k], b.f[k]))
+SSE_F4(sse_sqrtps, sqrtf(b.f[k])) SSE_F4(sse_rcpps, 1.0f / b.f[k]) SSE_F4(sse_rsqrtps, 1.0f / sqrtf(b.f[k]))
+SSE_U4(sse_and, a.u[k] & b.u[k]) SSE_U4(sse_or, a.u[k] | b.u[k]) SSE_U4(sse_xor, a.u[k] ^ b.u[k]) SSE_U4(sse_andn, ~a.u[k] & b.u[k])
+template<int P> SSE_U4(sse_cmpps, sse_cmp(P, a.f[k], b.f[k]))
+template<unsigned I> static inline X128 sse_shufps(X128 a, X128 b) { X128 r; r.u[0] = a.u[I & 3]; r.u[1] = a.u[(I >> 2) & 3]; r.u[2] = b.u[(I >> 4) & 3]; r.u[3] = b.u[(I >> 6) & 3]; return r; }
+static inline X128 sse_unpcklps(X128 a, X128 b) { X128 r; r.u[0] = a.u[0]; r.u[1] = b.u[0]; r.u[2] = a.u[1]; r.u[3] = b.u[1]; return r; }
+static inline X128 sse_unpckhps(X128 a, X128 b) { X128 r; r.u[0] = a.u[2]; r.u[1] = b.u[2]; r.u[2] = a.u[3]; r.u[3] = b.u[3]; return r; }
+#else
+static inline float32x4_t nf(const X128& x) { return vld1q_f32(x.f); }
+static inline uint32x4_t nu(const X128& x) { return vld1q_u32(x.u); }
+static inline X128 nx(float32x4_t v) { X128 r; vst1q_f32(r.f, v); return r; }
+static inline X128 nx(uint32x4_t v) { X128 r; vst1q_u32(r.u, v); return r; }
+#define SSE_N(name, expr) static inline X128 name(X128 a, X128 b) { return nx(expr); }
+SSE_N(sse_addps, vaddq_f32(nf(a), nf(b))) SSE_N(sse_subps, vsubq_f32(nf(a), nf(b))) SSE_N(sse_mulps, vmulq_f32(nf(a), nf(b))) SSE_N(sse_divps, vdivq_f32(nf(a), nf(b)))
+SSE_N(sse_minps, vbslq_f32(vcltq_f32(nf(a), nf(b)), nf(a), nf(b))) SSE_N(sse_maxps, vbslq_f32(vcgtq_f32(nf(a), nf(b)), nf(a), nf(b)))
+SSE_N(sse_sqrtps, vsqrtq_f32(nf(b))) SSE_N(sse_rcpps, vdivq_f32(vdupq_n_f32(1.f), nf(b))) SSE_N(sse_rsqrtps, vdivq_f32(vdupq_n_f32(1.f), vsqrtq_f32(nf(b))))
+SSE_N(sse_and, vandq_u32(nu(a), nu(b))) SSE_N(sse_or, vorrq_u32(nu(a), nu(b))) SSE_N(sse_xor, veorq_u32(nu(a), nu(b))) SSE_N(sse_andn, vbicq_u32(nu(b), nu(a)))
+template<int P> static inline X128 sse_cmpps(X128 a_, X128 b_)
+{
+	float32x4_t a = nf(a_), b = nf(b_);
+	uint32x4_t r = (P & 3) == 0 ? vceqq_f32(a, b) : (P & 3) == 1 ? vcltq_f32(a, b) : (P & 3) == 2 ? vcleq_f32(a, b)
+		: vmvnq_u32(vandq_u32(vceqq_f32(a, a), vceqq_f32(b, b)));
+	return nx(P & 4 ? vmvnq_u32(r) : r);
+}
+template<unsigned I> static inline X128 sse_shufps(X128 a, X128 b)
+{
+	uint32x4_t x = nu(a), y = nu(b);
+	return nx((uint32x4_t)__builtin_shufflevector(x, y, I & 3, (I >> 2) & 3, 4 + ((I >> 4) & 3), 4 + ((I >> 6) & 3)));
+}
+SSE_N(sse_unpcklps, vzip1q_u32(nu(a), nu(b))) SSE_N(sse_unpckhps, vzip2q_u32(nu(a), nu(b)))
+#endif
 
 // ---- misc
 static inline void cpuid_impl(uint32_t& a, uint32_t& b, uint32_t& c, uint32_t& d)

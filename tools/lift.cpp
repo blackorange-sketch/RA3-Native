@@ -1133,20 +1133,19 @@ struct Gen
 		case X86_INS_ADDPS: case X86_INS_SUBPS: case X86_INS_MULPS: case X86_INS_DIVPS: case X86_INS_MINPS: case X86_INS_MAXPS:
 		case X86_INS_SQRTPS: case X86_INS_RCPPS: case X86_INS_RSQRTPS:
 		{
-			std::string d = X(op(0)) + ".f[k]";
-			std::string r = id == X86_INS_ADDPS ? d + " + b.f[k]" : id == X86_INS_SUBPS ? d + " - b.f[k]" : id == X86_INS_MULPS ? d + " * b.f[k]" : id == X86_INS_DIVPS ? d + " / b.f[k]"
-				: id == X86_INS_MINPS ? "sse_min(" + d + ", b.f[k])" : id == X86_INS_MAXPS ? "sse_max(" + d + ", b.f[k])" : id == X86_INS_SQRTPS ? "sqrtf(b.f[k])"
-				: id == X86_INS_RCPPS ? "1.0f / b.f[k]" : "1.0f / sqrtf(b.f[k])";
-			e.line("{ X128 b = " + src128(op(1)) + "; for (int k = 0; k < 4; k++) " + d + " = " + r + "; }");
+			const char* f = id == X86_INS_ADDPS ? "sse_addps" : id == X86_INS_SUBPS ? "sse_subps" : id == X86_INS_MULPS ? "sse_mulps" : id == X86_INS_DIVPS ? "sse_divps"
+				: id == X86_INS_MINPS ? "sse_minps" : id == X86_INS_MAXPS ? "sse_maxps" : id == X86_INS_SQRTPS ? "sse_sqrtps" : id == X86_INS_RCPPS ? "sse_rcpps" : "sse_rsqrtps";
+			e.line(X(op(0)) + " = " + f + "(" + X(op(0)) + ", " + src128(op(1)) + ");");
 			break;
 		}
 		case X86_INS_RSQRTSS: e.line("{ float b = " + srcF(op(1)) + "; " + X(op(0)) + ".f[0] = 1.0f / sqrtf(b); }"); break;
 		case X86_INS_ANDPS: case X86_INS_ORPS: case X86_INS_XORPS: case X86_INS_ANDNPS: case X86_INS_PXOR: case X86_INS_PAND: case X86_INS_POR: case X86_INS_PANDN:
 		{
 			if (!isX(op(0))) { ok = false; break; }
-			const char* o = (id == X86_INS_ANDPS || id == X86_INS_PAND) ? "a & b.u[k]" : (id == X86_INS_ORPS || id == X86_INS_POR) ? "a | b.u[k]"
-				: (id == X86_INS_ANDNPS || id == X86_INS_PANDN) ? "~a & b.u[k]" : "a ^ b.u[k]";
-			e.line("{ X128 b = " + src128(op(1)) + "; for (int k = 0; k < 4; k++) { uint32_t a = " + X(op(0)) + ".u[k]; " + X(op(0)) + ".u[k] = " + o + "; } }");
+			const char* f = (id == X86_INS_ANDPS || id == X86_INS_PAND) ? "sse_and" : (id == X86_INS_ORPS || id == X86_INS_POR) ? "sse_or"
+				: (id == X86_INS_ANDNPS || id == X86_INS_PANDN) ? "sse_andn" : "sse_xor";
+			if (isX(op(1)) && xi(op(0)) == xi(op(1)) && f[4] == 'x') e.line(X(op(0)) + " = X128{};");   // xorps x, x
+			else e.line(X(op(0)) + " = " + f + "(" + X(op(0)) + ", " + src128(op(1)) + ");");
 			break;
 		}
 		case X86_INS_COMISS: case X86_INS_UCOMISS:
@@ -1160,17 +1159,12 @@ struct Gen
 		case X86_INS_SHUFPS:
 		{
 			unsigned im = (unsigned)op(2).imm & 0xff;
-			e.line("{ X128 d = " + X(op(0)) + ", s = " + src128(op(1)) + ";");
-			e.line(fmt("%s.f[0] = d.f[%u]; %s.f[1] = d.f[%u]; %s.f[2] = s.f[%u]; %s.f[3] = s.f[%u]; }",
-				X(op(0)).c_str(), im & 3, X(op(0)).c_str(), (im >> 2) & 3, X(op(0)).c_str(), (im >> 4) & 3, X(op(0)).c_str(), (im >> 6) & 3));
+			e.line(X(op(0)) + fmt(" = sse_shufps<%u>(", im) + X(op(0)) + ", " + src128(op(1)) + ");");
 			break;
 		}
 		case X86_INS_UNPCKLPS: case X86_INS_UNPCKHPS:
 		{
-			int b0 = id == X86_INS_UNPCKLPS ? 0 : 2;
-			e.line("{ X128 d = " + X(op(0)) + ", s = " + src128(op(1)) + ";");
-			e.line(fmt("%s.f[0] = d.f[%d]; %s.f[1] = s.f[%d]; %s.f[2] = d.f[%d]; %s.f[3] = s.f[%d]; }",
-				X(op(0)).c_str(), b0, X(op(0)).c_str(), b0, X(op(0)).c_str(), b0 + 1, X(op(0)).c_str(), b0 + 1));
+			e.line(X(op(0)) + (id == X86_INS_UNPCKLPS ? " = sse_unpcklps(" : " = sse_unpckhps(") + X(op(0)) + ", " + src128(op(1)) + ");");
 			break;
 		}
 		case X86_INS_CMPPS: case X86_INS_CMPSS:
@@ -1184,7 +1178,7 @@ struct Gen
 			if (pr < 0 || m.size() < 5) { ok = false; break; }
 			bool scalar = m.back() == 's' && m[m.size() - 2] == 's';
 			if (scalar) e.line("{ float b = " + srcF(op(1)) + "; " + X(op(0)) + fmt(".u[0] = sse_cmp(%d, ", pr) + X(op(0)) + ".f[0], b); }");
-			else e.line("{ X128 b = " + src128(op(1)) + "; for (int k = 0; k < 4; k++) " + X(op(0)) + fmt(".u[k] = sse_cmp(%d, ", pr) + X(op(0)) + ".f[k], b.f[k]); }");
+			else e.line(X(op(0)) + fmt(" = sse_cmpps<%d>(", pr) + X(op(0)) + ", " + src128(op(1)) + ");");
 			break;
 		}
 		case X86_INS_MOVMSKPS:
@@ -1971,6 +1965,129 @@ RegSums analyzeRegs(Reader& r, const Options& opt)
 	return sum;
 }
 
+// SSE registers in C locals (so in NEON registers on ARM64) instead of the CPU struct: every operation there was a
+// load and a store, and the compiler cannot keep a value across a write to guest memory, which may alias the struct.
+// Other functions see the registers through CPU, so before a call or a return those changed since the last such point
+// are stored (forward dataflow: which may be changed), and after a call all the function uses are read again (the
+// compiler drops the ones not read). Edits the instructions' text; returns the registers used, 0: nothing done.
+static uint8_t xmmLocals(uint32_t entry, std::map<uint32_t, Ins>& code, std::map<uint32_t, std::string>& text)
+{
+	static const std::string key = "c->xmm[";
+	// where control leaves the function in t from pos on: {position, length} of the next call or return, npos if none
+	auto nextLeave = [](const std::string& t, size_t pos, size_t& len, bool& ret) -> size_t {
+		size_t best = std::string::npos;
+		auto take = [&](size_t p, size_t end, bool r) { if (p != std::string::npos && p < best) { best = p; len = end - p; ret = r; } };
+		for (size_t p = pos; (p = t.find("f_", p)) != std::string::npos; p += 2)
+		{
+			if (p && (isalnum((unsigned char)t[p - 1]) || t[p - 1] == '_')) continue;
+			size_t q = p + 2;
+			while (q < t.size() && isxdigit((unsigned char)t[q])) q++;
+			if (q == p + 10 && t.compare(q, 4, "(c);") == 0) { take(p, q + 4, false); break; }
+		}
+		for (const char* w : {"ICALL(", "call_target("})
+		{
+			size_t p = t.find(w, pos);
+			if (p != std::string::npos) take(p, t.find(';', p) + 1, false);
+		}
+		size_t p = t.find("return;", pos);
+		if (p != std::string::npos) take(p, p + 7, true);
+		return best;
+	};
+	struct XI { uint8_t wr = 0, in = 0; bool leaves = false; };
+	std::map<uint32_t, XI> xi;
+	uint8_t used = 0;
+	int refs = 0;
+	for (auto& [va, i] : code)
+	{
+		XI& n = xi[va];
+		const std::string& t = text[va];
+		uint8_t here = 0;
+		for (size_t p = 0; (p = t.find(key, p)) != std::string::npos; p += key.size())
+		{
+			char d = t[p + key.size()];
+			if (d < '0' || d > '7' || t[p + key.size() + 1] != ']') return 0;
+			here |= (uint8_t)(1u << (d - '0')); refs++;
+		}
+		used |= here;
+		// a CALL or a jump can hold a small function inlined in its place: it may change whatever it names
+		bool flow = i.id == X86_INS_CALL || i.id == X86_INS_JMP || i.id == X86_INS_RET || isJcc(i.id);
+		bool readOnly = !flow && (i.id == X86_INS_COMISS || i.id == X86_INS_UCOMISS || (i.x.op_count && !(i.x.operands[0].type == X86_OP_REG
+			&& i.x.operands[0].reg >= X86_REG_XMM0 && i.x.operands[0].reg <= X86_REG_XMM7)));
+		n.wr = readOnly ? 0 : here;
+		size_t len = 0; bool ret = false;
+		for (size_t p = 0; (p = nextLeave(t, p, len, ret)) != std::string::npos; p += len)
+		{
+			n.leaves = true;
+			// outside a CALL a call is a tail call: its return must follow at once
+			if (!ret && i.id != X86_INS_CALL && t.compare(p + len, 8, " return;") != 0) return 0;
+		}
+		if (n.leaves && here) return 0;
+	}
+	if (refs < 4) return 0;
+	// which registers may differ from CPU when an instruction starts
+	for (bool changed = true; changed;)
+	{
+		changed = false;
+		for (auto& [va, i] : code)
+		{
+			XI& n = xi[va];
+			uint8_t out = i.id == X86_INS_CALL && n.leaves ? 0 : (uint8_t)(n.in | n.wr);
+			auto flow = [&](uint32_t to) {
+				auto f = xi.find(to);
+				if (f != xi.end() && (f->second.in | out) != f->second.in) { f->second.in |= out; changed = true; }
+			};
+			if (!i.terminal)
+			{
+				flow(i.next);
+				// where decodings overlap, the code runs on into the next text, which is another instruction than i.next
+				auto f = code.upper_bound(va);
+				if (f != code.end()) flow(f->first);
+			}
+			for (uint32_t s : i.succ) flow(s);
+		}
+	}
+	// worth it? the stores and loads around calls and returns against the memory operations saved
+	static const double limit = getenv("RA3_XMM_LIMIT") ? atof(getenv("RA3_XMM_LIMIT")) : 0.5;
+	int sync = __builtin_popcount(used);
+	for (auto& [va, i] : code)
+		if (xi[va].leaves) sync += __builtin_popcount(xi[va].in) + (i.id == X86_INS_CALL ? __builtin_popcount(used) : 0);
+	if (sync > refs * limit) return 0;
+	for (auto& [va, i] : code)
+	{
+		XI& n = xi[va];
+		std::string& t = text[va];
+		std::string put, get;
+		for (int k = 0; k < 8; k++)
+		{
+			if (n.in >> k & 1) put += fmt("c->xmm[%d] = xm%d; ", k, k);
+			if (used >> k & 1) get += fmt(" xm%d = c->xmm[%d];", k, k);
+		}
+		if (i.id == X86_INS_CALL && n.leaves)
+		{
+			std::string r;
+			size_t at = 0, p = 0, len = 0; bool ret = false;
+			while ((p = nextLeave(t, at, len, ret)) != std::string::npos) { r += t.substr(at, p + len - at); at = p + len; if (!ret) r += get; }
+			t = (put.empty() ? "" : "\t" + put + "\n") + r + t.substr(at);
+		}
+		else if (n.leaves)
+		{
+			std::string r;
+			size_t at = 0, p = 0, len = 0; bool ret = false;
+			while ((p = nextLeave(t, at, len, ret)) != std::string::npos)
+			{
+				r += t.substr(at, p - at) + put + t.substr(p, len);
+				at = p + len;
+				if (!ret) { r += " return;"; at += 8; }
+			}
+			t = r + t.substr(at);
+		}
+		else
+			for (size_t p = 0; (p = t.find(key, p)) != std::string::npos; p += 3) t = t.substr(0, p) + "xm" + t[p + key.size()] + t.substr(p + key.size() + 2);
+	}
+	(void)entry;
+	return used;
+}
+
 Result liftFunction(Reader& r, uint32_t entry, const Options& opt)
 {
 	std::map<uint32_t, Ins> code;
@@ -2075,15 +2192,22 @@ Result liftFunction(Reader& r, uint32_t entry, const Options& opt)
 		labels.insert(entry);
 		body += fmt("\tgoto L_%08x;\n", entry);
 	}
+	std::map<uint32_t, std::string> text;
+	for (auto& [va, i] : code)
+	{
+		std::string& t = text[va];
+		if (i.id == 0) { g.unsup.push_back(fmt("%08x (bad)", va)); t = "\tunsupported(c, " + hex(va) + ", \"undecodable\");\n"; }
+		else g.gen(i, t);
+		if (!i.terminal && !code.count(i.next))
+			t += "\tunsupported(c, " + hex(va) + ", \"falls off the decoded function\");\n";
+		res.instructions++;
+	}
+	uint8_t xUsed = g.sj.empty() && !getenv("RA3_NO_XMMREGS") ? xmmLocals(entry, code, text) : 0;
 	for (auto& [va, i] : code)
 	{
 		if (labels.count(va)) body += fmt("L_%08x:;\n", va);
 		body += fmt("\t/* %08x %s %s */\n", va, i.mn.c_str(), i.ops.c_str());
-		if (i.id == 0) { g.unsup.push_back(fmt("%08x (bad)", va)); body += "\tunsupported(c, " + hex(va) + ", \"undecodable\");\n"; }
-		else g.gen(i, body);
-		if (!i.terminal && !code.count(i.next))
-			body += "\tunsupported(c, " + hex(va) + ", \"falls off the decoded function\");\n";
-		res.instructions++;
+		body += text[va];
 	}
 
 	const std::set<uint32_t>& hooks = hookSet();
@@ -2112,6 +2236,12 @@ Result liftFunction(Reader& r, uint32_t entry, const Options& opt)
 	head += fmt("\tTRACE_FN(0x%08xu);\n", entry);
 	head += "\t(void)cf; (void)pf; (void)af; (void)zf; (void)sf; (void)of; (void)df;\n";
 	if (entryFlagNeed(entry)) head += "\tLOADFL();\n";
+	if (xUsed)
+	{
+		head += "\tX128";
+		for (int k = 0, n = 0; k < 8; k++) if (xUsed >> k & 1) head += fmt("%s xm%d = c->xmm[%d]", n++ ? "," : "", k, k);
+		head += ";\n";
+	}
 	if (!g.sj.empty())
 	{
 		// every setjmp site can be re-entered after a longjmp: run the body in a retry loop
