@@ -1011,10 +1011,43 @@ std::string probeDesc(const DrawCall& dc, ShaderObj* vs, ShaderObj* ps, uint32_t
 				s += " " + c.name + "={";
 				for (uint32_t i = 0; i < n; i++) { snprintf(b, sizeof b, "%s%.4g %.4g %.4g %.4g", i ? ", " : "", f[4 * i], f[4 * i + 1], f[4 * i + 2], f[4 * i + 3]); s += b; }
 				s += "}";
+				if (c.name == "WorldBones")
+				{
+					// every bone's visibility (damage blends by it), not only the first 8 bones above
+					s += " boneW={";
+					for (uint32_t k = 1; k < c.regCount && c.regIndex + k < 220; k += 2) { snprintf(b, sizeof b, "%s%.3g", k > 1 ? " " : "", f[4 * k + 3]); s += b; }
+					s += "}";
+				}
 			}
 		}
+	// the vertex layout, and for colours the range of each component over the draw's vertices
+	if (dev.vdecl)
+	{
+		s += " | decl";
+		size_t n = std::min<size_t>(dev.vdecl->blob.size() / 8, 64);
+		for (size_t i = 0; i < n; i++)
+		{
+			DeclElem e; memcpy(&e, dev.vdecl->blob.data() + 8 * i, 8);
+			if (e.stream == 0xff) break;
+			snprintf(b, sizeof b, " s%u+%u:t%u:u%u.%u", e.stream, e.offset, e.type, e.usage, e.index); s += b;
+			const Stream& st = dev.streams[e.stream & 15];
+			if (e.usage == 10 && e.type == 4 && st.vb && st.vb->data && st.stride && !dc.upVerts)
+			{
+				uint8_t lo[4] = {255, 255, 255, 255}, hi[4] = {0, 0, 0, 0};
+				uint64_t first = (uint64_t)(int64_t)dc.baseVertex + dc.minIndex, cnt = std::min<uint32_t>(dc.numVertices, 65536);
+				for (uint64_t v = first; v < first + cnt; v++)
+				{
+					uint64_t o = st.offset + v * st.stride + e.offset;
+					if (o + 4 > st.vb->size) break;
+					const uint8_t* q = (const uint8_t*)guest::host(st.vb->data) + o;
+					for (int j = 0; j < 4; j++) { lo[j] = std::min(lo[j], q[j]); hi[j] = std::max(hi[j], q[j]); }
+				}
+				snprintf(b, sizeof b, "[bgra %u-%u %u-%u %u-%u %u-%u over %llu]", lo[0], hi[0], lo[1], hi[1], lo[2], hi[2], lo[3], hi[3], (unsigned long long)cnt); s += b;
+			}
+		}
+	}
 	for (size_t p = 0; (p = s.find('\n', p)) != std::string::npos;) s[p] = ' ';
-	if (s.size() > 2600) s.resize(2600);
+	if (s.size() > 3200) s.resize(3200);
 	return s;
 }
 // ---- store ops (PassStore): which pass results are never read
@@ -1296,26 +1329,28 @@ VBuf* ensureBuf(Obj* o, VkBufferUsageFlags usage)
 
 // ---- dummy textures for samplers without one
 VTex* gDummy[3] = {};   // 2D, cube, 3D
+VTex* gWhite = nullptr;  // 2D, white (/sdcard/ra3_nodamagetex: buildings' damage texture replaced by it)
 void makeDummies()
 {
 	Fmt f; f.vk = VK_FORMAT_R8G8B8A8_UNORM;
-	for (int k = 0; k < 3; k++)
+	for (int k = 0; k < 4; k++)
 	{
-		gDummy[k] = createTex(1, 1, 1, 1, k == 1 ? 6 : 1, k == 1, k == 2, f, false, VkComponentMapping{});
-		if (!gDummy[k]) continue;
+		VTex*& d = k < 3 ? gDummy[k] : gWhite;
+		d = createTex(1, 1, 1, 1, k == 1 ? 6 : 1, k == 1, k == 2, f, false, VkComponentMapping{});
+		if (!d) continue;
 		VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
 		bi.size = 64; bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 		VmaAllocationCreateInfo ai{}; ai.usage = VMA_MEMORY_USAGE_AUTO; ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
 		VkBuffer sb; VmaAllocation sm; VmaAllocationInfo inf;
 		if (vmaCreateBuffer(gA, &bi, &ai, &sb, &sm, &inf) != VK_SUCCESS) continue;
-		for (int i = 0; i < 6; i++) ((uint32_t*)inf.pMappedData)[i] = 0xff000000u;   // black, opaque (as OpenGL)
+		for (int i = 0; i < 6; i++) ((uint32_t*)inf.pMappedData)[i] = k < 3 ? 0xff000000u : 0xffffffffu;   // black, opaque (as OpenGL)
 		if (!F->upUsed) { VkCommandBufferBeginInfo b{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}; vkBeginCommandBuffer(F->up, &b); F->upUsed = true; }
-		barrier(F->up, gDummy[k]->img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+		barrier(F->up, d->img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
 		VkBufferImageCopy c{};
 		c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, k == 1 ? 6u : 1u}; c.imageExtent = {1, 1, 1};
-		vkCmdCopyBufferToImage(F->up, sb, gDummy[k]->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
-		barrier(F->up, gDummy[k]->img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-		gDummy[k]->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		vkCmdCopyBufferToImage(F->up, sb, d->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+		barrier(F->up, d->img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+		d->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 		later([sb, sm] { vmaDestroyBuffer(gA, sb, sm); });
 	}
 	// a vertex buffer for shader inputs the vertex layout does not have: (0, 0, 0, 1) as OpenGL's constant attribute
@@ -2687,6 +2722,12 @@ void draw(const DrawCall& dc)
 		}
 		if (tx && i == 0 && kind == 0 && ps->hash == 0xfc2bc143afb0d7e0ull) tx = brightPassCopy(tx, t);
 		if (!tx) tx = gDummy[kind];
+		{
+			// test: the damage texture of buildings left out (white: no damage shown)
+			static const bool noDmg = [] { bool on = access("/sdcard/ra3_nodamagetex", F_OK) == 0; if (on) log("vulkan: damage textures of buildings left out (ra3_nodamagetex)"); return on; }();
+			if (noDmg && gWhite && kind == 0 && ps->info.samplerType[i])
+				for (auto& c : ps->info.ctab) if (c.regSet == 3 && c.regIndex == (uint32_t)i && c.name == "DamagedTextureSampler") { tx = gWhite; break; }
+		}
 		if (!tx) SKIP();
 		toLayout(tx, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 		tx->useSerial = gSerial;
