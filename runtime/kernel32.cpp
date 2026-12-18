@@ -704,6 +704,7 @@ uint64_t gameNs() { return rdtsc_host() - gPausedNs.load(); }
 }
 namespace rt
 {
+static std::atomic<uint32_t> gResumes{0};
 void setBackground(bool bg)
 {
 	{
@@ -711,10 +712,12 @@ void setBackground(bool bg)
 		if (gBg == bg) return;
 		gBg = bg;
 	}
+	if (!bg) gResumes++;
 	log("app %s", bg ? "in the background: game paused" : "back in the foreground: game resumed");
 	audioPause(bg);
 	gBgCv.notify_all();
 }
+uint32_t resumes() { return gResumes.load(); }
 bool background() { std::lock_guard<std::mutex> l(gBgMu); return gBg; }
 uint64_t pausedNs() { return gPausedNs.load(); }
 void waitWhileBackground()

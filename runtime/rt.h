@@ -62,6 +62,7 @@ void pinGameThreadEarly();       // the game's main thread to the fast cores, be
 // app in the background (another app opened, screen off): the game thread waits in Present and the game clock stops
 void setBackground(bool bg);
 bool background();
+uint32_t resumes();                // how many times the app came back from the background
 void waitWhileBackground();      // game thread, from Present
 uint64_t pausedNs();             // total time spent paused (subtracted from the game's clocks)
 void audioPause(bool pause);

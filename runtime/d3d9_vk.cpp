@@ -877,7 +877,8 @@ bool probing() { return gPb.frame && glr::frameNo() == gPb.frame; }
 void probeArmImpl()
 {
 	std::lock_guard<std::recursive_mutex> l(gMu);
-	if (!gOk || gPb.frame || access("/sdcard/ra3_probe", F_OK) != 0) return;
+	if (!gOk || gPb.frame) return;
+	if (access("/sdcard/ra3_probe", F_OK) != 0) { static int n = 0; if (n++ < 2) log("probe: no /sdcard/ra3_probe (errno %d)", errno); return; }
 	gPb.frame = glr::frameNo() + 45;
 	log("probe: frame %u will be looked at, the middle of the screen", gPb.frame);
 }

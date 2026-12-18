@@ -2370,7 +2370,9 @@ void present()
 	const bool away = gVk && rt::background();
 	if (away) vkr::savePipeCacheIfNew();
 	rt::waitWhileBackground();   // app in the background: hold the game here (game logic, timers and audio stop)
-	if (away) vkr::probeArm();
+	// the game thread may sit elsewhere (acquire, the swapchain) while the app is away: count the returns instead
+	static uint32_t seenResumes = 0;
+	if (gVk && rt::resumes() != seenResumes) { seenResumes = rt::resumes(); vkr::probeArm(); }
 	uint64_t t0 = nowUs();
 	rt::fpsPinTick();
 	gfx::framePace();   // the frame is done now (before presentImpl: in Vulkan it submits the frame itself)
