@@ -485,6 +485,22 @@ struct Translator
 				break;
 			}
 			case 42: indent--; line("} else {"); indent++; break;
+			case 41:   // ifc: if (a cmp b)
+			case 45:   // breakc: break out of the rep loop if (a cmp b)
+			{
+				std::string b;
+				if (!S(a) || !S(b)) return false;
+				static const char* const cmp[8] = {nullptr, ">", "==", ">=", "<", "!=", "<=", nullptr};
+				const char* c = cmp[ctrl & 7];
+				if (!c) return fail("bad comparison");
+				std::string cond = "(" + a + ").x " + c + " (" + b + ").x";
+				if (op == 45) { line("if (" + cond + ") break;"); break; }
+				line("if (" + cond + ") {");
+				indent++;
+				ifDepth++;
+				break;
+			}
+			case 44: line("break;"); break;   // break out of the rep loop
 			case 43: indent--; line("}"); ifDepth--; break;
 			default:
 			{
