@@ -1,10 +1,12 @@
 // Input bridge: the Android layer pushes touch / key events here; the guest picks them up as Win32 window messages.
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <string>
 
 namespace input
 {
+extern std::atomic<int> lastTapX, lastTapY, lastTapW, lastTapH;   // the last touch, in the game's pixels (the pixel probe looks there)
 // Where the (letterboxed) back buffer sits on the screen; set on every present.
 void setBackSize(int w, int h);   // the game's client area (D3D back buffer) changed
 void backSize(int& w, int& h);

@@ -871,6 +871,9 @@ struct Probe
 	std::vector<ProbeRec> recs;
 	VkBuffer buf = VK_NULL_HANDLE; VmaAllocation mem = VK_NULL_HANDLE; uint8_t* map = nullptr;
 	uint64_t serial = 0;                 // the frame it was recorded in
+	float fx = 0.5f, fy = 0.5f;          // where to look, as a share of the screen (the last touch)
+	int32_t x = 0, y = 0;                // the square's corner in the target
+	uint32_t count = 0;                  // probes taken: one picture each
 } gPb;
 Obj* texOwner(Obj* o);
 bool probing() { return gPb.frame && glr::frameNo() == gPb.frame; }
@@ -880,7 +883,9 @@ void probeArmImpl()
 	if (!gOk || gPb.frame) return;
 	if (access("/sdcard/ra3_probe", F_OK) != 0) { static int n = 0; if (n++ < 2) log("probe: no /sdcard/ra3_probe (errno %d)", errno); return; }
 	gPb.frame = glr::frameNo() + 45;
-	log("probe: frame %u will be looked at, the middle of the screen", gPb.frame);
+	int tx = input::lastTapX, ty = input::lastTapY, tw = input::lastTapW, th = input::lastTapH;
+	if (tx >= 0 && tw > 0 && th > 0) { gPb.fx = (tx + 0.5f) / tw; gPb.fy = (ty + 0.5f) / th; }
+	log("probe: frame %u will be looked at, around the last touch %d,%d (%.3f %.3f of the screen)", gPb.frame, tx, ty, (double)gPb.fx, (double)gPb.fy);
 }
 // before anything else is recorded: the square as the last draw left it
 void probeCopy()
@@ -908,7 +913,7 @@ void probeCopy()
 		VkBufferImageCopy r{};
 		r.bufferOffset = o;
 		r.imageSubresource = {as, 0, 0, 1};
-		r.imageOffset = {(int32_t)(gPb.w - kPbSize) / 2, (int32_t)(gPb.h - kPbSize) / 2, 0};
+		r.imageOffset = {gPb.x, gPb.y, 0};
 		r.imageExtent = {kPbSize, kPbSize, 1};
 		vkCmdCopyImageToBuffer(C, t->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, gPb.buf, 1, &r);
 		barrier(C, t->img, t->aspect, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, l);
@@ -973,11 +978,14 @@ void probeFinish()
 				uint8_t* o = &bmp[54 + (size_t)(oh - 1 - y) * rowB + x * 3];
 				for (int j = 0; j < 3; j++) o[2 - j] = (uint8_t)(255.f * std::sqrt(std::max(0.f, std::min(1.f, c[j]))));
 			}
-		writeWhole("/sdcard/ra3_dump/probe.bmp", bmp);
-		log("probe: /sdcard/ra3_dump/probe.bmp written");
+		char name[64]; snprintf(name, sizeof name, "/sdcard/ra3_dump/probe%u.bmp", gPb.count + 1);
+		writeWhole(name, bmp);
+		log("probe: %s written", name);
 	}
 	vmaDestroyBuffer(gA, gPb.buf, gPb.mem);
+	uint32_t n = gPb.count + 1;
 	gPb = Probe{};
+	gPb.count = n;
 }
 // what a draw is, for the probe's log: the shaders' constants name the effect
 std::string probeDesc(const DrawCall& dc, ShaderObj* vs, ShaderObj* ps, uint32_t stride)
@@ -3189,6 +3197,7 @@ void draw(const DrawCall& dc)
 		&& (t.color->fmt == VK_FORMAT_R16G16B16A16_SFLOAT || t.color->fmt == VK_FORMAT_R32_SFLOAT || t.color->fmt == VK_FORMAT_R8G8B8A8_UNORM || t.color->fmt == VK_FORMAT_B8G8R8A8_UNORM))
 	{
 		gPb.pending = true; gPb.merged = batching; gPb.color = t.color; gPb.depth = t.depth && t.depth->w == t.color->w && t.depth->h == t.color->h ? t.depth : nullptr; gPb.w = t.w; gPb.h = t.h;
+		gPb.x = std::max(0, std::min((int32_t)(t.w - kPbSize), (int32_t)(gPb.fx * t.w) - (int32_t)kPbSize / 2)); gPb.y = std::max(0, std::min((int32_t)(t.h - kPbSize), (int32_t)(gPb.fy * t.h) - (int32_t)kPbSize / 2));
 		gPb.what = probeDesc(dc, vs, ps, dev.streams[0].stride);
 	}
 	if (dumping())
