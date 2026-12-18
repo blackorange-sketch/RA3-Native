@@ -30,7 +30,6 @@ std::deque<Msg> q;
 int64_t lastReady = 0;
 bool keys[256];
 int curX = 0, curY = 0;
-std::atomic<int> lastTapX{-1}, lastTapY{-1}, lastTapW{0}, lastTapH{0};   // where the last touch went down, in the game's pixels
 bool lDown = false, rDown = false, mDown = false;
 bool lGot = false, rGot = false, mGot = false;   // button state as of the messages the game has already received
 bool started = false;
@@ -623,6 +622,7 @@ void touchpad(int action, int count, const float* xs, const float* ys, int64_t n
 
 namespace input
 {
+std::atomic<int> lastTapX{-1}, lastTapY{-1}, lastTapW{0}, lastTapH{0};   // where the last touch went down, in the game's pixels
 void setScreen(int sw, int sh) { scrW = sw; scrH = sh; hud::setScreen(sw, sh); }
 void setViewProj(const float* m) { std::lock_guard<std::mutex> g(mu); memcpy(vp, m, sizeof vp); vpValid = true; vpAt = nowMs(); }
 void dragTick()
@@ -920,7 +920,7 @@ void onTouch(int action, int idx, int count, const float* xs, const float* ys)
 	{
 		mapTo(xs[0], ys[0]);
 		{ static int nl = 0; if (nl++ < 20) log("input: DOWN screen %.0f,%.0f -> game %d,%d (back %dx%d view %d,%d %dx%d)", xs[0], ys[0], curX, curY, bw, bh, vx, vy, vw, vh); }   // every touch otherwise
-		lastTapX = curX; lastTapY = curY; lastTapW = bw; lastTapH = bh;
+		input::lastTapX = curX; input::lastTapY = curY; input::lastTapW = bw; input::lastTapH = bh;
 		startX = xs[0]; startY = ys[0]; moved = false; downAt = now; twoMoved = false; threeSeen = false;
 		push(WM_MOUSEMOVE, mouseFlags(), xy(), 0);
 		// the button press is deferred: a tap clicks, a quick swipe pans the camera, hold-then-drag selects
